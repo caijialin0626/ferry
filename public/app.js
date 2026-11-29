@@ -3195,15 +3195,22 @@ scrollArea.addEventListener('wheel', event => { if (event.deltaY < 0) stick = fa
 {
   const app = $('app');
   let touchStart;
+  const clearTouch = () => { touchStart = undefined; };
   app.addEventListener('touchstart', event => {
     touchStart = event.touches.length === 1 ? event.touches[0] : undefined;
   }, { passive: true });
+  app.addEventListener('touchend', clearTouch, { passive: true });
+  app.addEventListener('touchcancel', clearTouch, { passive: true });
+  window.addEventListener('blur', clearTouch);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearTouch(); });
   app.addEventListener('touchmove', event => {
     if (!touchStart || event.touches.length !== 1 || !event.cancelable) return;
     const { identifier, clientX, clientY, target } = event.touches[0];
     if (identifier !== touchStart.identifier || (window.visualViewport?.scale ?? 1) > 1.01) return;
     const dy = clientY - touchStart.clientY;
-    if (Math.abs(dy) <= Math.abs(clientX - touchStart.clientX)) return;
+    const dx = clientX - touchStart.clientX;
+    const slop = target instanceof Element && target.closest('button, a, input, textarea, select, summary, label, [role="button"], [role="tab"], [role="radio"]') ? 12 : 10;
+    if (Math.abs(dy) < slop || Math.abs(dy) <= Math.abs(dx)) return;
 
     // iOS can hand the swipe to the viewport when the touched area has no scroll range.
     for (let node = target; node instanceof Element && node !== app; node = node.parentElement) {
@@ -3638,9 +3645,11 @@ $('nav').addEventListener('keydown', event => {
   const isStandalone = Boolean(window.navigator.standalone || matchMedia('(display-mode: standalone)').matches);
   if (isStandalone) root.classList.add('standalone');
   let pendingFrame = 0;
+  let wakeFrame = 0;
   let keepBottom = false;
   let rotatingUntil = 0;
   let settleTimers = [];
+  let hiddenAt = 0;
   const clearSettle = () => {
     for (const id of settleTimers) clearTimeout(id);
     settleTimers = [];
@@ -3656,16 +3665,53 @@ $('nav').addEventListener('keydown', event => {
     else if (sh > 0 && Math.abs(iw - sh) <= 4) full = sw;
     return full > ih && full - ih <= 160 ? Math.round(full) : 0;
   };
-  const resetShell = () => {
-    root.classList.remove('kb-open');
-    root.style.removeProperty('--vvh');
-    root.style.removeProperty('--vvt');
+  const resetShell = (forceScroll = false) => {
+    if (root.classList.contains('kb-open')) root.classList.remove('kb-open');
+    if (root.style.getPropertyValue('--vvh')) root.style.removeProperty('--vvh');
+    if (root.style.getPropertyValue('--vvt')) root.style.removeProperty('--vvt');
     const fullH = standaloneHeight();
-    if (fullH) root.style.setProperty('--standalone-h', fullH + 'px');
-    else root.style.removeProperty('--standalone-h');
+    const nextStandalone = fullH ? fullH + 'px' : '';
+    if (root.style.getPropertyValue('--standalone-h') !== nextStandalone) {
+      if (nextStandalone) root.style.setProperty('--standalone-h', nextStandalone);
+      else root.style.removeProperty('--standalone-h');
+    }
     if (document.documentElement.scrollTop) document.documentElement.scrollTop = 0;
     if (document.body.scrollTop) document.body.scrollTop = 0;
-    if (window.scrollY || window.scrollX || view?.offsetTop || view?.offsetLeft) window.scrollTo(0, 0);
+    const needScroll = Math.abs(window.scrollY) >= 1 || Math.abs(window.scrollX) >= 1 ||
+      (forceScroll && (Math.abs(view?.offsetTop || 0) >= 2 || Math.abs(view?.offsetLeft || 0) >= 2));
+    if (needScroll) window.scrollTo(0, 0);
+  };
+  const wakeHitTest = () => {
+    const appEl = $('app');
+    if (!isStandalone || !appEl || appEl.hidden) return;
+    if (wakeFrame) cancelAnimationFrame(wakeFrame);
+    const prevScroll = scrollArea.scrollTop;
+    const prevNav = $('nav').scrollTop;
+    appEl.style.transform = 'translateZ(0)';
+    wakeFrame = requestAnimationFrame(() => {
+      wakeFrame = 0;
+      appEl.style.transform = '';
+      if (scrollArea.scrollTop !== prevScroll) scrollArea.scrollTop = prevScroll;
+      if ($('nav').scrollTop !== prevNav) $('nav').scrollTop = prevNav;
+    });
+  };
+  const clearStuckInteractions = (longIdle = false) => {
+    if (sideDrag) {
+      sideDrag = undefined;
+      $('app').classList.remove('resizing');
+    }
+    if (rowDrag) {
+      rowDrag = undefined;
+      $('nav').classList.remove('reordering');
+      drawNav();
+    }
+    if (!mobile.matches && $('app').classList.contains('nav-open')) drawer(false);
+    syncSideLayout();
+    if (!pendingSession) $('scroll').inert = $('composer').inert = false;
+    setShortcutHint(false);
+    if (longIdle && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
   };
   const sync = () => {
     pendingFrame = 0;
@@ -3684,7 +3730,7 @@ $('nav').addEventListener('keydown', event => {
       root.style.setProperty('--vvh', Math.round(viewH) + 'px');
       root.style.setProperty('--vvt', top + 'px');
     } else {
-      resetShell();
+      resetShell(rotating);
     }
     if (follow && stick && !$('conversation').hidden) scrollToLatest();
   };
@@ -3694,30 +3740,53 @@ $('nav').addEventListener('keydown', event => {
   };
   const onOrientation = () => {
     clearSettle();
+    clearStuckInteractions(false);
     rotatingUntil = Date.now() + 900;
-    resetShell();
+    resetShell(true);
     applySideWidth();
     fitPrompt();
     queue();
     for (const ms of [60, 200, 450, 800]) {
       settleTimers.push(setTimeout(() => {
-        resetShell();
+        resetShell(true);
         applySideWidth();
         fitPrompt();
         queue();
       }, ms));
     }
   };
+  const onResume = (fromPageshow = false) => {
+    const idleMs = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    const longIdle = fromPageshow || idleMs >= 15_000;
+    clearStuckInteractions(longIdle);
+    resetShell(true);
+    applySideWidth();
+    fitPrompt();
+    wakeHitTest();
+    if (!$('app').hidden && session && !pendingSession && !opening && (longIdle || stream?.readyState === EventSource.CLOSED)) {
+      void openSession(session.id, { reset: true, keep: true, target: machineId }).catch(error => setError(error.message));
+    }
+  };
   if (view) {
     view.addEventListener('resize', queue);
-    view.addEventListener('scroll', queue);
+    view.addEventListener('scroll', () => {
+      if (root.classList.contains('kb-open') || Math.abs(window.scrollY) >= 1 || Math.abs(window.scrollX) >= 1) queue();
+    });
   }
   window.addEventListener('resize', queue);
   window.addEventListener('orientationchange', onOrientation);
   screen.orientation?.addEventListener?.('change', onOrientation);
   portraitQuery.addEventListener?.('change', onOrientation);
-  window.addEventListener('pageshow', onOrientation);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onOrientation(); });
+  window.addEventListener('pageshow', event => { if (event.persisted || isStandalone) onResume(event.persisted); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      clearStuckInteractions(false);
+    } else if (document.visibilityState === 'visible') {
+      onResume(false);
+    }
+  });
   document.addEventListener('focusout', () => { settleTimers.push(setTimeout(queue, 140)); });
   sync();
 }

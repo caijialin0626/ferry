@@ -26,14 +26,17 @@ export function enhanceSelects(icon) {
   }
   function closeMenu() {
     if (!current) return;
-    current.button.setAttribute('aria-expanded', 'false');
-    current.button.removeAttribute('aria-activedescendant');
-    current.button.removeAttribute('aria-controls');
-    if (hasPopover) list.hidePopover();
-    list.remove();
+    const prev = current;
     current = undefined;
     renderedOptions = undefined;
     search = '';
+    prev.button.setAttribute('aria-expanded', 'false');
+    prev.button.removeAttribute('aria-activedescendant');
+    prev.button.removeAttribute('aria-controls');
+    if (hasPopover) {
+      try { if (list.matches(':popover-open')) list.hidePopover(); } catch {}
+    }
+    list.remove();
   }
   function positionMenu() {
     if (!current) return;
@@ -217,6 +220,9 @@ export function enhanceSelects(icon) {
   document.addEventListener('close', event => {
     if (current && event.target.contains(current.button)) closeMenu();
   }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && current) closeMenu();
+  });
   document.addEventListener('scroll', event => { if (event.target !== list) positionMenu(); }, true);
   window.addEventListener('resize', positionMenu);
   window.visualViewport?.addEventListener('resize', positionMenu);
