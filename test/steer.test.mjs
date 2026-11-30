@@ -248,6 +248,33 @@ for await (const line of lines) {
   assert.deepEqual(emitted, [['delta', 'Blue selected']]);
 });
 
+test('Codex declines unsupported client dynamic tools without aborting the turn', { timeout: 5000 }, async t => {
+  const { done, emitted } = await start(t, 'codex', `
+for await (const line of lines) {
+  const msg = JSON.parse(line);
+  const { id, method, params } = msg;
+  if (method === 'initialize') send({ id, result: {} });
+  else if (method === 'thread/start') send({ id, result: { thread: { id: 'thread' }, approvalPolicy: 'never' } });
+  else if (method === 'turn/start') {
+    send({ id, result: { turn: { id: 'turn' } } });
+    send({ id: 'dyn-1', method: 'item/tool/call', params: {
+      threadId: 'thread', turnId: 'turn', callId: 'call-1', tool: 'codex_app__list_threads', arguments: { limit: 10 },
+    } });
+  } else if (method === 'turn/interrupt') {
+    throw new Error('Unexpected turn/interrupt for unsupported dynamic tool');
+  } else if (id === 'dyn-1') {
+    assert.equal(msg.result.success, false);
+    assert.equal(msg.result.contentItems[0].type, 'inputText');
+    assert.match(msg.result.contentItems[0].text, /codex_app__list_threads/);
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thread', turnId: 'turn', itemId: 'a', delta: 'Used shell fallback' } });
+    send({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } });
+  }
+}
+`);
+  await done;
+  assert.deepEqual(emitted, [['delta', 'Used shell fallback']]);
+});
+
 test('Codex waits for a different writer and sends exactly once on the original thread', { timeout: 6000 }, async t => {
   const { done, emitted } = await start(t, 'codex', `
 let attempts = 0;
