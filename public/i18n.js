@@ -3,7 +3,11 @@
 
 const zh = {
   "Sign in to Ferry": "登录 Ferry",
+  "Username": "账号",
+  "Password": "密码",
   "Access code": "访问码",
+  "Account": "当前账号",
+  "Signed in as {name}": "已登录：{name}",
   "Sign in": "进入工作台",
   "Connect with Tailscale": "连接 Tailscale",
   "Open this workspace with an authorized Tailscale account.": "请使用已授权的 Tailscale 账号打开这个工作台。",
@@ -423,6 +427,8 @@ const zh = {
   "Invalid request origin. Refresh the page.": "请求来源无效，请刷新页面。",
   "This workspace uses Tailscale identity.": "此入口使用 Tailscale 身份。",
   "Wrong access code.": "访问码不正确。",
+  "Wrong username or password.": "账号或密码不正确。",
+  "This account cannot add execution machines.": "当前账号无权添加执行机。",
   "Page not found.": "页面不存在。",
   "Open it with an authorized Tailscale account.": "请使用已授权的 Tailscale 账号打开。",
   "Sign in first.": "请先登录。",

@@ -283,6 +283,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 }
 .login-card h1 { font-size: 22px; font-weight: 660; line-height: 1.28; color: var(--ink); margin: 8px 0 4px; letter-spacing: -.022em; }
 .login-card p { color: var(--muted); font-size: 14px; line-height: 1.6; }
+.login-field { display: grid; gap: 6px; }
 .login-card label { margin: 0; }
 .login-card input { min-height: 44px; border-radius: 13px; font-size: 16px; }
 .login-card .btn { margin-top: 6px; min-height: 44px; border-radius: 999px; font-size: 14.5px; }
