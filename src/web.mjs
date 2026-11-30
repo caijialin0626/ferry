@@ -8,16 +8,13 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { HttpError, body, failure, json, sameSecret, secret, sendLimit } from './common.mjs';
 import { pairingCode, pairingId, pairingToken, writeOnce } from './pairing.mjs';
+import { loadAccounts, loadSessionSecret, verifyPassword } from './accounts.mjs';
 
 const bind = process.env.FERRY_WEB_BIND || '127.0.0.1';
 const port = Number(process.env.FERRY_WEB_PORT || 8787);
 const address = new URL(process.env.FERRY_WEB_ORIGIN || 'http://' + bind + ':' + port);
 const origin = address.origin;
 const tailnetLogin = process.env.FERRY_TAILSCALE_LOGIN?.trim();
-const login = tailnetLogin ? undefined : secret('FERRY_WEB_LOGIN_TOKEN');
-if (tailnetLogin && (bind !== '127.0.0.1' || address.protocol !== 'https:')) {
-  throw new Error('Tailscale identity mode requires loopback binding and an HTTPS origin.');
-}
 // The primary execution machine is optional. Without it, the Web service only uses paired machines.
 const primaryMachine = 'local';
 const hosts = new Map();
@@ -34,7 +31,8 @@ for (const entry of JSON.parse(process.env.FERRY_EXTRA_HOSTS || '[]')) {
   }
   hosts.set(entry.id, { url, token: entry.token });
 }
-const pairedHosts = join(process.env.FERRY_WEB_DATA || join(homedir(), '.local', 'share', 'ferry', 'web'), 'machines');
+const webData = process.env.FERRY_WEB_DATA || join(homedir(), '.local', 'share', 'ferry', 'web');
+const pairedHosts = join(webData, 'machines');
 await mkdir(pairedHosts, { recursive: true, mode: 0o700 });
 for (const filename of await readdir(pairedHosts)) {
   if (!filename.endsWith('.json')) continue;
@@ -44,8 +42,17 @@ for (const filename of await readdir(pairedHosts)) {
   if (typeof token !== 'string' || !pairingToken.test(token)) throw new Error('Invalid paired execution machine credential.');
   hosts.set(id, { url: pairingAddress(url), token, lastKnownName: name });
 }
+const accounts = await loadAccounts(webData, hosts);
+const authMode = accounts ? 'account' : tailnetLogin ? 'tailnet' : 'code';
+if (authMode === 'tailnet' && (bind !== '127.0.0.1' || address.protocol !== 'https:')) {
+  throw new Error('Tailscale identity mode requires loopback binding and an HTTPS origin.');
+}
+const login = authMode === 'code' ? secret('FERRY_WEB_LOGIN_TOKEN') : undefined;
+const sessionSecret = authMode === 'account' ? await loadSessionSecret(webData) : login;
 const pendingPairings = new Set();
-const deadline = 8 * 60 * 60;
+const deadline = authMode === 'account'
+  ? Math.max(60, Number(process.env.FERRY_WEB_SESSION_TTL || 30 * 24 * 60 * 60))
+  : 8 * 60 * 60;
 const attempts = new Map();
 const cleanup = setInterval(() => {
   for (const [ip, record] of attempts) if (record.until < Date.now()) attempts.delete(ip);
@@ -63,14 +70,31 @@ const files = new Map([
 ].map(([path, [name, type]]) => [path, { url: new URL('../public/' + name, import.meta.url), type }]));
 
 function signature(value) {
-  return createHmac('sha256', login).update('browser:' + value).digest('base64url');
+  return createHmac('sha256', sessionSecret).update('browser:' + value).digest('base64url');
 }
-function authorized(req) {
-  if (tailnetLogin) {
-    return req.socket.remoteAddress === '127.0.0.1' && sameSecret(req.headers['tailscale-user-login'], tailnetLogin);
+function currentSession(req) {
+  if (authMode === 'tailnet') {
+    return req.socket.remoteAddress === '127.0.0.1' && sameSecret(req.headers['tailscale-user-login'], tailnetLogin)
+      ? { user: null, hosts, primaryMachine, canPair: true }
+      : null;
+  }
+  if (authMode === 'account') {
+    const match = /(?:^|; )ra_session=([a-z0-9][a-z0-9._-]{0,31})\.(\d+)\.([\w-]+)(?:;|$)/.exec(req.headers.cookie || '');
+    if (!match) return null;
+    const [, username, until, sig] = match;
+    const account = accounts.get(username);
+    if (!account || Number(until) <= Date.now() || !sameSecret(sig, signature(username + ':' + until))) return null;
+    return {
+      user: { username: account.username, displayName: account.displayName, canPair: account.canPair },
+      hosts: account.hosts,
+      primaryMachine: account.primaryMachine,
+      canPair: account.canPair,
+    };
   }
   const match = /(?:^|; )ra_session=(\d+)\.([\w-]+)(?:;|$)/.exec(req.headers.cookie || '');
-  return match && Number(match[1]) > Date.now() && sameSecret(match[2], signature(match[1]));
+  return match && Number(match[1]) > Date.now() && sameSecret(match[2], signature(match[1]))
+    ? { user: null, hosts, primaryMachine, canPair: true }
+    : null;
 }
 function cookie(value, age) {
   return 'ra_session=' + value + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + age +
@@ -87,11 +111,11 @@ function pairingAddress(value) {
   }
   return url;
 }
-async function addMachine(req) {
+async function addMachine(req, targetHosts) {
   const { address, code } = await body(req, 2048);
   const url = pairingAddress(address);
   if (typeof code !== 'string' || !pairingCode.test(code)) throw new HttpError(400, 'Enter the 8-digit code.');
-  if ([...hosts.values()].some(host => host.url.origin === url.origin)) {
+  if ([...targetHosts.values()].some(host => host.url.origin === url.origin) || [...hosts.values()].some(host => host.url.origin === url.origin)) {
     throw new HttpError(409, 'This machine is already listed.');
   }
   if (pendingPairings.has(url.origin)) throw new HttpError(409, 'This machine is already pairing.');
@@ -124,7 +148,7 @@ async function addMachine(req) {
     }
     const { id, token, name } = result;
     const duplicate = () => new HttpError(409, 'This machine is already listed.');
-    if (hosts.has(id)) throw duplicate();
+    if (targetHosts.has(id) || hosts.has(id)) throw duplicate();
     try {
       await writeOnce(join(pairedHosts, id + '.json'), JSON.stringify({ url: url.origin, token, name }));
     } catch (error) {
@@ -132,14 +156,16 @@ async function addMachine(req) {
       console.error('Could not persist execution machine pairing:', error.code || error.name);
       throw new HttpError(500, 'The pairing was not saved. Generate a new code on the machine.');
     }
-    hosts.set(id, { url, token, lastKnownName: name });
+    const entry = { url, token, lastKnownName: name };
+    hosts.set(id, entry);
+    if (targetHosts !== hosts) targetHosts.set(id, entry);
     return { id, name };
   } finally {
     pendingPairings.delete(url.origin);
   }
 }
-async function listMachines(refresh) {
-  return Promise.all([...hosts].map(async ([id, machine]) => {
+async function listMachines(targetHosts, refresh) {
+  return Promise.all([...targetHosts].map(async ([id, machine]) => {
     try {
       const response = await fetch(new URL('/api/machine' + (refresh ? '?refresh=1' : ''), machine.url), {
         headers: { authorization: 'Bearer ' + machine.token }, redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -175,15 +201,36 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.headers.origin !== origin) throw new HttpError(403, 'Invalid request origin. Refresh the page.');
     if (req.method === 'GET' && path === '/api/auth') {
-      return json(res, 200, { signedIn: Boolean(authorized(req)), mode: tailnetLogin ? 'tailnet' : 'code' });
+      const active = currentSession(req);
+      return json(res, 200, {
+        signedIn: Boolean(active),
+        mode: authMode,
+        ...(authMode === 'account' && { user: active?.user ?? null }),
+      });
     }
     if (req.method === 'POST' && path === '/api/login') {
-      if (tailnetLogin) throw new HttpError(404, 'This workspace uses Tailscale identity.');
+      if (authMode === 'tailnet') throw new HttpError(404, 'This workspace uses Tailscale identity.');
       const ip = req.socket.remoteAddress;
       const record = attempts.get(ip);
       if (record?.until > Date.now() && record.count >= 8) throw new HttpError(429, 'Too many attempts. Try again later.');
-      const { code } = await body(req);
-      if (!sameSecret(code, login)) {
+      const input = await body(req);
+      if (authMode === 'account') {
+        const username = typeof input.username === 'string' ? input.username.trim().toLowerCase() : '';
+        const password = typeof input.password === 'string' ? input.password : '';
+        const account = accounts.get(username);
+        if (!account || !verifyPassword(password, account.passwordHash)) {
+          attempts.set(ip, record?.until > Date.now() ? { ...record, count: record.count + 1 } : { count: 1, until: Date.now() + 60_000 });
+          throw new HttpError(401, 'Wrong username or password.');
+        }
+        attempts.delete(ip);
+        const until = Date.now() + deadline * 1000;
+        res.setHeader('set-cookie', cookie(account.username + '.' + until + '.' + signature(account.username + ':' + until), deadline));
+        return json(res, 200, {
+          signedIn: true,
+          user: { username: account.username, displayName: account.displayName, canPair: account.canPair },
+        });
+      }
+      if (!sameSecret(input.code, login)) {
         attempts.set(ip, record?.until > Date.now() ? { ...record, count: record.count + 1 } : { count: 1, until: Date.now() + 60_000 });
         throw new HttpError(401, 'Wrong access code.');
       }
@@ -193,22 +240,24 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { signedIn: true });
     }
     if (req.method === 'POST' && path === '/api/logout') {
-      if (tailnetLogin) throw new HttpError(404, 'This workspace uses Tailscale identity.');
+      if (authMode === 'tailnet') throw new HttpError(404, 'This workspace uses Tailscale identity.');
       res.setHeader('set-cookie', cookie('', 0));
       return json(res, 200, { signedIn: false });
     }
     if (!path.startsWith('/api/')) throw new HttpError(404, 'Page not found.');
-    if (!authorized(req)) throw new HttpError(401, tailnetLogin ? 'Open it with an authorized Tailscale account.' : 'Sign in first.');
+    const active = currentSession(req);
+    if (!active) throw new HttpError(401, authMode === 'tailnet' ? 'Open it with an authorized Tailscale account.' : 'Sign in first.');
     if (!['GET', 'POST'].includes(req.method)) throw new HttpError(405, 'Operation not supported.');
     if (req.method === 'GET' && path === '/api/machines') {
-      return json(res, 200, { machines: await listMachines(url.searchParams.get('refresh') === '1') });
+      return json(res, 200, { machines: await listMachines(active.hosts, url.searchParams.get('refresh') === '1') });
     }
     if (path === '/api/machines/pair' && req.method === 'POST') {
-      return json(res, 201, await addMachine(req));
+      if (!active.canPair) throw new HttpError(403, 'This account cannot add execution machines.');
+      return json(res, 201, await addMachine(req, active.hosts));
     }
     if (path === '/api/pair' || path.startsWith('/api/pair/')) throw new HttpError(404, 'Action not found.');
-    const machine = url.searchParams.get('machine') ?? primaryMachine;
-    const target = hosts.get(machine);
+    const machine = url.searchParams.get('machine') ?? active.primaryMachine;
+    const target = active.hosts.get(machine);
     if (!target) throw new HttpError(404, 'Machine not found.');
     url.searchParams.delete('machine');
 
@@ -226,6 +275,7 @@ const server = createServer(async (req, res) => {
         method: req.method,
         headers: {
           authorization: 'Bearer ' + target.token,
+          ...(active.user && { 'x-ferry-account': active.user.username }),
           ...(payload && { 'content-type': 'application/json' }),
           ...(req.headers['last-event-id'] && { 'last-event-id': req.headers['last-event-id'] }),
           ...(req.headers.range && { range: req.headers.range }),

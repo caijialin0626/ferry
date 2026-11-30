@@ -13,9 +13,9 @@
   <title>Ferry</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
-  <link rel="stylesheet" href="/style.css?v=20261129">
+  <link rel="stylesheet" href="/style.css?v=20261130">
   <script src="/vendor/markdown-it.min.js"></script>
-  <script type="module" src="/app.js?v=20261129"></script>
+  <script type="module" src="/app.js?v=20261130"></script>
 </head>
 <body>
   <p id="connection-status" class="connection-status" role="status" hidden></p>
@@ -23,7 +23,11 @@
     <form id="login-form" class="login-card">
       <img class="brand-icon" src="/icon.svg" alt="">
       <h1>Sign in to Ferry</h1>
-      <label for="login-code">Access code</label>
+      <div id="login-username-field" class="login-field" hidden>
+        <label for="login-username">Username</label>
+        <input id="login-username" type="text" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
+      </div>
+      <label id="login-code-label" for="login-code">Access code</label>
       <input id="login-code" type="password" name="code" autocomplete="current-password" required>
       <button class="btn primary" type="submit">Sign in</button>
       <p id="login-error" class="error" role="status"></p>
@@ -277,6 +281,13 @@
         </div>
         <section id="panel-general" class="settings-panel" role="tabpanel" aria-labelledby="tab-general">
           <div class="settings-group">
+            <div id="settings-account-row" class="settings-row" hidden>
+              <div class="settings-copy">
+                <strong>Account</strong>
+                <small id="settings-account-detail"></small>
+              </div>
+              <button id="settings-logout" class="btn" type="button">Sign out</button>
+            </div>
             <div class="settings-row">
               <div class="settings-copy">
                 <label for="language"><strong>Language</strong></label>

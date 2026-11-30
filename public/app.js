@@ -328,6 +328,7 @@ let outgoing;
 let pendingSession;
 let sessionRequest;
 let authMode;
+let currentUser = null;
 let attachments = [];
 let attachmentDraftLoading = false;
 let choice = { scope: '', model: '', effort: '' };
@@ -368,7 +369,10 @@ function workspaceUrl(id, target = machineId, panel = sideFrame) {
   if (panel) query.set('panel', 'side');
   return query.size ? '/?' + query : '/';
 }
-const machineKey = (key, target = machineId) => target === primaryMachine ? key : key + '.' + target;
+const machineKey = (key, target = machineId) => {
+  const scoped = currentUser?.username ? currentUser.username + '.' + key : key;
+  return target === primaryMachine ? scoped : scoped + '.' + target;
+};
 async function api(path, data, target, signal, idleMs) {
   // A history page can take several seconds to download over a relay. Only
   // time out a stalled read, and keep navigation cancellation independent.
@@ -467,7 +471,28 @@ async function readWithReconnect(source, read, signal) {
     }
   }
 }
-function loginView() {
+function syncLoginForm() {
+  const accountMode = authMode === 'account';
+  if ($('login-username-field')) $('login-username-field').hidden = !accountMode;
+  if ($('login-username')) $('login-username').required = accountMode;
+  if ($('login-code-label')) $('login-code-label').textContent = t(accountMode ? 'Password' : 'Access code');
+  if ($('login-code')) $('login-code').name = accountMode ? 'password' : 'code';
+}
+function drawAccountSettings() {
+  const row = $('settings-account-row');
+  if (row) {
+    const show = authMode === 'account' && Boolean(currentUser);
+    row.hidden = !show;
+    if (show && $('settings-account-detail')) {
+      const label = currentUser.displayName && currentUser.displayName !== currentUser.username
+        ? `${currentUser.displayName} (@${currentUser.username})`
+        : currentUser.username;
+      $('settings-account-detail').textContent = t('Signed in as {name}', { name: label });
+    }
+  }
+  if ($('add-machine')) $('add-machine').hidden = authMode === 'account' && !currentUser?.canPair;
+}
+function loginView(signedOut = false) {
   closeSide();
   ++generation;
   ++navigation;
@@ -478,6 +503,7 @@ function loginView() {
   drawConnectionStatus();
   document.body.prepend(connectionStatus);
   session = undefined;
+  currentUser = null;
   machines = [];
   inventories.clear();
   runtimeVersions.clear();
@@ -487,12 +513,20 @@ function loginView() {
   draftKey = '';
   attachmentDraftLoading = false;
   releaseAttachments();
+  if (signedOut) {
+    projectId = null;
+    machineId = primaryMachine;
+    try { localStorage.removeItem('ra.machine'); } catch {}
+    if (location.search) history.replaceState(null, '', '/');
+  }
   if ($('quick-dialog')?.open) $('quick-dialog').close();
   if ($('settings-dialog')?.open) $('settings-dialog').close();
   $('app').classList.remove('shortcut-hint');
   $('app').hidden = true;
+  syncLoginForm();
   $('login').hidden = authMode === 'tailnet';
   $('tailnet-required').hidden = authMode !== 'tailnet';
+  if (authMode === 'account') $('login-username')?.focus();
 }
 
 const projectOf = (id, target = machineId) => id ? inventories.get(target)?.projects.find(project => project.id === id) : undefined;
@@ -3538,10 +3572,12 @@ $('collapse').onclick = () => {
   window.addEventListener('resize', () => { applySideWidth(); fitPrompt(); });
 }
 $('overlay').onclick = () => drawer(false);
-$('logout').onclick = async () => {
+async function signOut() {
   try { await api('logout', {}); } catch (error) { setError(error.message); return; }
-  loginView();
-};
+  loginView(true);
+}
+$('logout').onclick = signOut;
+if ($('settings-logout')) $('settings-logout').onclick = signOut;
 mobile.addEventListener('change', () => { drawer(false); applyCollapse(); });
 /* Workspace shortcuts */
 if (appleKeys) $('pin-session').setAttribute('aria-keyshortcuts', 'Alt+Meta+P');
@@ -3842,6 +3878,7 @@ async function start() {
   $('login').hidden = true;
   $('tailnet-required').hidden = true;
   $('logout').hidden = authMode === 'tailnet';
+  drawAccountSettings();
   $('error').before(connectionStatus);
   $('app').hidden = false;
   applyCollapse();
@@ -3853,7 +3890,7 @@ async function start() {
   }
   await inventory;
   if (!machines.some(machine => machine.id === machineId && machine.online)) {
-    machineId = machines.find(machine => machine.online)?.id ?? machineId;
+    machineId = machines.find(machine => machine.online)?.id ?? machines[0]?.id ?? primaryMachine;
   }
   compose(null);
 }
@@ -3862,7 +3899,11 @@ $('login-form').onsubmit = async event => {
   const submit = event.submitter || $('login-form').querySelector('[type=submit]');
   submit.disabled = true;
   try {
-    await api('login', { code: $('login-code').value.trim() });
+    const payload = authMode === 'account'
+      ? { username: $('login-username').value.trim(), password: $('login-code').value }
+      : { code: $('login-code').value.trim() };
+    const result = await api('login', payload);
+    currentUser = result?.user ?? null;
     $('login-code').value = '';
     $('login-error').textContent = '';
     await start();
@@ -3874,5 +3915,6 @@ setConnectionProblem('offline', !navigator.onLine);
 const auth = await readWithReconnect('auth', () => api('auth', undefined, primaryMachine, undefined, 15000))
   .catch(() => ({ signedIn: false }));
 authMode = auth.mode;
+currentUser = auth.user ?? null;
 if (auth.signedIn) await start();
 else loginView();
