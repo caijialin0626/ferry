@@ -632,6 +632,15 @@ async function runCodexConnection({ file, cwd, nativeId, prompt, model, effort, 
       questions.get(params?.requestId)?.();
       questions.delete(params?.requestId);
     }
+    if (msg.method === 'item/tool/call' && msg.id !== undefined) {
+      const tool = typeof params?.tool === 'string' && params.tool ? params.tool : 'this dynamic tool';
+      write({ id: msg.id, result: {
+        contentItems: [{ type: 'inputText',
+          text: `Client tool "${tool}" is unavailable in Ferry. Use shell commands or local files instead.` }],
+        success: false,
+      } });
+      return;
+    }
     if (msg.method === 'item/tool/requestUserInput' && msg.id !== undefined) {
       if (questions.has(msg.id)) return;
       const request = ask && userQuestions(params?.questions);
@@ -691,7 +700,7 @@ async function runCodexConnection({ file, cwd, nativeId, prompt, model, effort, 
       const msg = parse(line);
       if (!msg) continue;
       if (msg.method && msg.id !== undefined) {
-        if (msg.method === 'item/tool/requestUserInput') { await handleTurnEvent(msg); continue; }
+        if (msg.method === 'item/tool/requestUserInput' || msg.method === 'item/tool/call') { await handleTurnEvent(msg); continue; }
         if (socket && (!turnId || msg.params?.turnId !== turnId || msg.params?.threadId !== thread)) continue;
         write({ id: msg.id, error: { code: -32601, message: 'This client runs without interactive tool approvals.' } });
         if (turnId) write({ id: ++requestId, method: 'turn/interrupt', params: { threadId: thread, turnId } });
