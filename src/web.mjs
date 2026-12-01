@@ -67,7 +67,8 @@ const files = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
   ['/vendor/markdown-it.min.js', ['vendor/markdown-it.min.js', 'text/javascript; charset=utf-8']],
-].map(([path, [name, type]]) => [path, { url: new URL('../public/' + name, import.meta.url), type }]));
+  ['/vendor/mermaid.min.js', ['vendor/mermaid.min.js', 'text/javascript; charset=utf-8', 'private, max-age=86400']],
+].map(([path, [name, type, cache]]) => [path, { url: new URL('../public/' + name, import.meta.url), type, cache }]));
 
 function signature(value) {
   return createHmac('sha256', sessionSecret).update('browser:' + value).digest('base64url');
@@ -182,7 +183,7 @@ async function listMachines(targetHosts, refresh) {
 const server = createServer(async (req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
-  const csp = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: https:; media-src 'self' blob:; frame-src 'self'; form-action 'self'; base-uri 'none'; ";
+  const csp = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: https:; media-src 'self' blob:; frame-src 'self'; form-action 'self'; base-uri 'none'; ";
   res.setHeader('content-security-policy', csp + "frame-ancestors 'none'");
   try {
     if (req.headers.host !== address.host) throw new HttpError(400, 'Use the configured Web address.');
@@ -195,7 +196,7 @@ const server = createServer(async (req, res) => {
     const file = files.get(path);
     if (req.method === 'GET' && file) {
       res.writeHead(200, { 'content-type': file.type, 'content-length': statSync(file.url).size,
-        'cache-control': 'no-cache' });
+        'cache-control': file.cache || 'no-cache' });
       await pipeline(createReadStream(file.url), res);
       return;
     }

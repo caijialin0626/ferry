@@ -80,6 +80,7 @@ const ICONS = {
   sliders: 'M4 7h6m4 0h6M10 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 17h10m4 0h2M14 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z',
   keyboard: 'M4 6.5h16a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 16V8A1.5 1.5 0 0 1 4 6.5ZM6.5 10h.01M10 10h.01M13.5 10h.01M17.5 10h.01M8 14h8',
   file: 'M7 3.5h7l4.5 4.5V19a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5ZM14 3.5V8h4.5M8.5 12h7M8.5 15.5h5',
+  expand: 'M15 4.5h4.5V9M9 19.5H4.5V15M19.5 4.5 14 10M4.5 19.5 10 14',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -114,14 +115,34 @@ enhanceSelects(icon);
 /* ---------- image preview ---------- */
 const imagePreview = $('image-preview');
 const fullImage = $('image-preview-image');
+const fullDiagram = $('image-preview-svg');
 const imageStatus = $('image-preview-status');
 function showImage(source, name) {
   $('image-preview-title').textContent = name || t('Image preview');
   fullImage.alt = name || t('Image');
   imageStatus.textContent = t('Loading image…');
+  fullDiagram.hidden = true;
+  fullDiagram.replaceChildren();
   fullImage.hidden = true;
   imageStatus.hidden = false;
   fullImage.src = source;
+  if (!imagePreview.open) imagePreview.showModal();
+}
+function showDiagram(svgNode, name) {
+  if (!svgNode) return;
+  $('image-preview-title').textContent = name || t('Diagram preview');
+  fullImage.hidden = true;
+  fullImage.removeAttribute('src');
+  imageStatus.hidden = true;
+  const clone = svgNode.cloneNode(true);
+  clone.removeAttribute('style');
+  const vb = clone.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+  if (vb?.length === 4 && vb[2] > 0 && vb[3] > 0) {
+    clone.setAttribute('width', String(Math.round(vb[2])));
+    clone.setAttribute('height', String(Math.round(vb[3])));
+  }
+  fullDiagram.replaceChildren(clone);
+  fullDiagram.hidden = false;
   if (!imagePreview.open) imagePreview.showModal();
 }
 fullImage.onload = () => { fullImage.hidden = false; imageStatus.hidden = true; };
@@ -130,7 +151,13 @@ $('image-preview-close').onclick = () => imagePreview.close();
 imagePreview.addEventListener('click', event => {
   if (event.target === imagePreview || event.target === $('image-preview-stage')) imagePreview.close();
 });
-imagePreview.addEventListener('close', () => { if (!imagePreview.open) fullImage.removeAttribute('src'); });
+imagePreview.addEventListener('close', () => {
+  if (!imagePreview.open) {
+    fullImage.removeAttribute('src');
+    fullDiagram.hidden = true;
+    fullDiagram.replaceChildren();
+  }
+});
 
 function imageButton(image, className) {
   const trigger = btn(className + ' image-trigger', image, () => showImage(image.src, image.alt), t('View full size: {name}', { name: image.alt }));
@@ -501,14 +528,104 @@ function sanitize(root, { baseDir = '', inFileViewer = false } = {}) {
     }
   }
 }
-function enhance(root) {
+/* ---------- mermaid diagrams (lazy-loaded) ---------- */
+const mermaidDark = matchMedia('(prefers-color-scheme: dark)');
+const mermaidCache = new Map();
+let mermaidLoader = null;
+let mermaidTheme = '';
+let mermaidSeq = 0;
+let mermaidQueue = Promise.resolve();
+
+function currentMermaidTheme() {
+  return mermaidDark.matches ? 'dark' : 'default';
+}
+function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (mermaidLoader) return mermaidLoader;
+  mermaidLoader = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/mermaid.min.js';
+    script.async = true;
+    script.onload = () => window.mermaid ? resolve(window.mermaid) : reject(new Error('Mermaid unavailable'));
+    script.onerror = () => { mermaidLoader = null; reject(new Error('Failed to load Mermaid')); };
+    document.head.append(script);
+  });
+  return mermaidLoader;
+}
+function renderMermaidSvg(source) {
+  const theme = currentMermaidTheme();
+  const key = theme + '\0' + source;
+  const cached = mermaidCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const run = async () => {
+    const hit = mermaidCache.get(key);
+    if (hit) return hit;
+    const mermaid = await loadMermaid();
+    if (mermaidTheme !== theme) {
+      mermaidTheme = theme;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme,
+        flowchart: { useMaxWidth: true, htmlLabels: true },
+        sequence: { useMaxWidth: true },
+        fontFamily: 'inherit',
+      });
+    }
+    const id = 'ferry-mmd-' + (++mermaidSeq);
+    try {
+      const { svg } = await mermaid.render(id, source);
+      if (mermaidCache.size >= 60) mermaidCache.delete(mermaidCache.keys().next().value);
+      mermaidCache.set(key, svg);
+      return svg;
+    } catch (error) {
+      document.getElementById('d' + id)?.remove();
+      throw error;
+    }
+  };
+  const task = mermaidQueue.then(run, run);
+  mermaidQueue = task.catch(() => {});
+  return task;
+}
+function parseSafeSvg(markup) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = markup;
+  const svg = tpl.content.querySelector('svg');
+  if (!svg) return null;
+  for (const bad of svg.querySelectorAll('script')) bad.remove();
+  for (const node of [svg, ...svg.querySelectorAll('*')]) {
+    for (const { name } of [...node.attributes]) {
+      if (name.toLowerCase().startsWith('on')) node.removeAttribute(name);
+    }
+  }
+  return svg;
+}
+function mountMermaidDiagram(block, stage, pre, toggleBtn, zoomBtn, svgMarkup) {
+  const svg = parseSafeSvg(svgMarkup);
+  if (!svg) return false;
+  stage.replaceChildren(svg);
+  stage.classList.remove('loading');
+  stage.hidden = false;
+  pre.hidden = true;
+  block.classList.add('mermaid-rendered');
+  toggleBtn.hidden = false;
+  zoomBtn.hidden = false;
+  toggleBtn.textContent = t('Source');
+  toggleBtn.setAttribute('aria-pressed', 'false');
+  return true;
+}
+
+function enhance(root, mermaidJobs = []) {
   for (const pre of [...root.querySelectorAll('pre')]) {
     const code = pre.querySelector('code');
     const lang = /language-([\w+#.-]+)/.exec(code?.className || '')?.[1] || '';
-    const block = el('div', 'code-block');
+    const sourceText = code?.textContent ?? pre.textContent ?? '';
+    const isMermaid = lang.toLowerCase() === 'mermaid' && sourceText.trim().length > 0;
+    const block = el('div', 'code-block' + (isMermaid ? ' mermaid-block' : ''));
     const head = el('div', 'code-head');
+    const actions = el('div', 'code-actions');
     const copyBtn = btn('code-copy', [icon('copy'), el('span', '', t('Copy'))], async () => {
-      const ok = await copyText(code?.textContent ?? pre.textContent ?? '');
+      const ok = await copyText(sourceText);
       const feedback = ok ? t('Copied') : t('Copy failed');
       copyBtn.setAttribute('aria-label', feedback);
       copyBtn.classList.toggle('copied', ok);
@@ -520,6 +637,56 @@ function enhance(root) {
         copyBtn.replaceChildren(icon('copy'), el('span', '', t('Copy')));
       }, 1600);
     }, t('Copy code'));
+
+    if (isMermaid) {
+      const stage = el('div', 'mermaid-stage loading');
+      stage.append(el('span', 'mermaid-status', t('Rendering diagram…')));
+      stage.addEventListener('click', () => {
+        const svg = stage.querySelector('svg');
+        if (svg) showDiagram(svg, t('Diagram preview'));
+      });
+      const toggleBtn = btn('code-copy', t('Source'), () => {
+        const showingCode = !pre.hidden;
+        pre.hidden = showingCode;
+        stage.hidden = !showingCode;
+        toggleBtn.textContent = showingCode ? t('Source') : t('Diagram');
+        toggleBtn.setAttribute('aria-pressed', String(!showingCode));
+      });
+      toggleBtn.hidden = true;
+      const zoomBtn = btn('code-copy', [icon('expand')], () => {
+        const svg = stage.querySelector('svg');
+        if (svg) showDiagram(svg, t('Diagram preview'));
+      }, t('Expand diagram'));
+      zoomBtn.hidden = true;
+      actions.append(toggleBtn, zoomBtn, copyBtn);
+      head.append(el('span', 'code-lang', 'mermaid'), actions);
+      pre.replaceWith(block);
+      block.append(head, stage, pre);
+
+      const trimmed = sourceText.trim();
+      const cached = mermaidCache.get(currentMermaidTheme() + '\0' + trimmed);
+      if (cached) {
+        mountMermaidDiagram(block, stage, pre, toggleBtn, zoomBtn, cached);
+      } else {
+        pre.hidden = false;
+        stage.hidden = true;
+        mermaidJobs.push(async () => {
+          if (!block.isConnected) return;
+          try {
+            const svg = await renderMermaidSvg(trimmed);
+            if (!block.isConnected) return;
+            if (mountMermaidDiagram(block, stage, pre, toggleBtn, zoomBtn, svg) && stick && scrollArea.contains(block)) {
+              schedule();
+            }
+          } catch {
+            // Keep the raw code block visible when Mermaid syntax is incomplete or invalid.
+            if (block.isConnected) { stage.hidden = true; pre.hidden = false; }
+          }
+        });
+      }
+      continue;
+    }
+
     head.append(el('span', 'code-lang', lang || t('Code')), copyBtn);
     pre.replaceWith(block);
     block.append(head, pre);
@@ -535,10 +702,12 @@ function renderMarkdown(target, text, options) {
   const template = document.createElement('template');
   try { template.innerHTML = md.render(text); }
   catch { target.classList.add('plain'); target.textContent = text; return; }
+  const mermaidJobs = [];
   sanitize(template.content, options);
-  enhance(template.content);
+  enhance(template.content, mermaidJobs);
   target.classList.remove('plain');
   target.replaceChildren(template.content);
+  for (const run of mermaidJobs) void run();
 }
 async function copyText(text) {
   try {

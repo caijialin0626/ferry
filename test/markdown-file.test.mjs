@@ -198,4 +198,11 @@ test('GET /api/sessions/:id/file serves project and linked Markdown files while 
   // 7. Non-Markdown file -> 400
   const r7 = await fetchFile('secret.txt');
   assert.equal(r7.status, 400);
+
+  // 8. Vendored Mermaid asset is served and CSP permits Mermaid inline SVG styles
+  const mermaidRes = await fetch(`${webBase}/vendor/mermaid.min.js`);
+  assert.equal(mermaidRes.status, 200);
+  assert.match(mermaidRes.headers.get('content-type') || '', /text\/javascript/);
+  assert.match(mermaidRes.headers.get('content-security-policy') || '', /style-src 'self' 'unsafe-inline'/);
+  await mermaidRes.body?.cancel();
 });

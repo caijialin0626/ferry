@@ -983,6 +983,14 @@ body > .connection-status { position: fixed; z-index: 50; top: max(10px, env(saf
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 4px 8px 4px 14px;
   background: var(--sunken); border-bottom: 1px solid var(--line-soft);
 }
+.code-actions { display: inline-flex; align-items: center; gap: 4px; }
+.mermaid-stage {
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: 18px 16px; overflow-x: auto; background: var(--surface);
+  cursor: zoom-in; -webkit-overflow-scrolling: touch;
+}
+.mermaid-stage svg { display: block; max-width: 100%; height: auto; }
+.mermaid-status { color: var(--muted); font-size: 12.5px; }
 .code-lang { color: var(--muted); font: 540 11.5px var(--mono); letter-spacing: .02em; text-transform: lowercase; }
 .code-copy {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
@@ -1656,6 +1664,13 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
 #image-preview-close:focus-visible { outline-color: #fff; }
 #image-preview-stage { display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
 #image-preview-image { display: block; max-width: 100%; max-height: 100%; border-radius: var(--r-md); object-fit: contain; }
+#image-preview-svg {
+  max-width: 100%; max-height: 100%; overflow: auto;
+  padding: 20px; border-radius: var(--r-md);
+  background: var(--surface); color: var(--ink);
+  -webkit-overflow-scrolling: touch;
+}
+#image-preview-svg svg { display: block; max-width: none; height: auto; }
 #image-preview-status { text-align: center; }
 
 #file-preview {
