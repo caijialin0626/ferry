@@ -79,6 +79,7 @@ const ICONS = {
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-1.5a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V19.5a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H4.5a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V4.5a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1h.09a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z',
   sliders: 'M4 7h6m4 0h6M10 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4 17h10m4 0h2M14 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z',
   keyboard: 'M4 6.5h16a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 16V8A1.5 1.5 0 0 1 4 6.5ZM6.5 10h.01M10 10h.01M13.5 10h.01M17.5 10h.01M8 14h8',
+  file: 'M7 3.5h7l4.5 4.5V19a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5ZM14 3.5V8h4.5M8.5 12h7M8.5 15.5h5',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -146,6 +147,243 @@ function previewLink(link, source) {
   });
 }
 
+/* ---------- markdown file preview ---------- */
+const filePreview = $('file-preview');
+const filePreviewTitle = $('file-preview-title');
+const filePreviewPath = $('file-preview-path');
+const filePreviewStatus = $('file-preview-status');
+const filePreviewMarkdown = $('file-preview-markdown');
+const filePreviewRaw = $('file-preview-raw');
+const filePreviewBody = $('file-preview-body');
+const filePreviewBack = $('file-preview-back');
+const filePreviewCopy = $('file-preview-copy');
+const filePreviewRefresh = $('file-preview-refresh');
+const fileModeRendered = $('file-mode-rendered');
+const fileModeRaw = $('file-mode-raw');
+let filePreviewState = null;
+let filePreviewHistory = [];
+let filePreviewSeq = 0;
+let filePreviewAbort = null;
+
+function resolveRelativePath(baseDir, value) {
+  if (!baseDir || !value || value.startsWith('/')) return value;
+  const absolute = baseDir.startsWith('/');
+  const parts = [...baseDir.split('/'), ...value.split('/')];
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (out.length && out[out.length - 1] !== '..') out.pop();
+      else if (!absolute) out.push('..');
+    } else out.push(part);
+  }
+  return (absolute ? '/' : '') + out.join('/');
+}
+function parentDir(path) {
+  if (!path) return '';
+  const idx = path.lastIndexOf('/');
+  if (idx < 0) return '';
+  return idx === 0 ? '/' : path.slice(0, idx);
+}
+function parseMarkdownTarget(raw, baseDir = '') {
+  if (typeof raw !== 'string') return null;
+  let value = raw.trim();
+  if (!value || value.length > 4096 || value.startsWith('//') || value.startsWith('-')) return null;
+  let line = null;
+  let endLine = null;
+  const isFileUrl = /^file:\/\/\//i.test(value);
+  if (isFileUrl) {
+    const hashIndex = value.indexOf('#');
+    if (hashIndex >= 0) {
+      const lines = /^#L(\d+)(?:-L?(\d+))?$/i.exec(value.slice(hashIndex));
+      if (lines) { line = Number(lines[1]); endLine = lines[2] ? Number(lines[2]) : line; }
+      value = value.slice(0, hashIndex);
+    }
+    try {
+      value = decodeURIComponent(new URL(value).pathname);
+    } catch { return null; }
+  } else {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
+    if (/[\s`'"<>|*?\\]/.test(value)) return null;
+    const hashIndex = value.indexOf('#');
+    if (hashIndex >= 0) {
+      const lines = /^#L(\d+)(?:-L?(\d+))?$/i.exec(value.slice(hashIndex));
+      if (lines) { line = Number(lines[1]); endLine = lines[2] ? Number(lines[2]) : line; }
+      value = value.slice(0, hashIndex);
+    } else {
+      const colonLines = /:(\d+)(?:[-–](\d+))?$/.exec(value);
+      if (colonLines) {
+        line = Number(colonLines[1]);
+        endLine = colonLines[2] ? Number(colonLines[2]) : line;
+        value = value.slice(0, colonLines.index);
+      }
+    }
+    try { value = decodeURIComponent(value); } catch { return null; }
+  }
+  if (!value || !/\.(?:md|markdown)$/i.test(value)) return null;
+  const path = baseDir && !value.startsWith('/') ? resolveRelativePath(baseDir, value) : value;
+  return { path, line, endLine };
+}
+function updateFilePreviewMode(mode, scrollToLine = false) {
+  if (!filePreviewState) return;
+  filePreviewState.mode = mode;
+  const isRaw = mode === 'raw';
+  fileModeRendered.setAttribute('aria-selected', String(!isRaw));
+  fileModeRaw.setAttribute('aria-selected', String(isRaw));
+  if (!filePreviewState.doc) return;
+  filePreviewMarkdown.hidden = isRaw;
+  filePreviewRaw.hidden = !isRaw;
+  if (isRaw && scrollToLine && filePreviewState.line) {
+    const target = filePreviewRaw.querySelector(`[data-line="${filePreviewState.line}"]`);
+    target?.scrollIntoView({ block: 'center' });
+  } else {
+    filePreviewBody.scrollTop = 0;
+  }
+}
+function renderFilePreviewDoc(doc) {
+  const { line, endLine } = filePreviewState;
+  filePreviewTitle.textContent = doc.name || filePreviewState.label || t('Markdown preview');
+  const displayPath = doc.relativePath || doc.path || filePreviewState.path;
+  const lineSuffix = line ? ' · L' + line + (endLine && endLine !== line ? '–' + endLine : '') : '';
+  filePreviewPath.textContent = displayPath + lineSuffix;
+  filePreviewPath.title = doc.path || displayPath;
+  filePreviewPath.hidden = !displayPath;
+  filePreviewPath.classList.toggle('clickable', Boolean(line));
+  filePreviewStatus.hidden = true;
+  filePreviewCopy.disabled = false;
+
+  const baseDir = parentDir(doc.relativePath || doc.path);
+  if (!doc.content) {
+    filePreviewMarkdown.classList.add('plain');
+    filePreviewMarkdown.textContent = t('Empty file.');
+  } else {
+    renderMarkdown(filePreviewMarkdown, doc.content, { baseDir, inFileViewer: true });
+  }
+
+  const lines = doc.content.replace(/\r\n?/g, '\n').split('\n');
+  const table = el('div', 'file-raw-lines');
+  for (let i = 0; i < lines.length; i++) {
+    const num = i + 1;
+    const row = el('div', 'file-raw-line' + (line && num >= line && num <= (endLine || line) ? ' highlighted' : ''));
+    row.dataset.line = String(num);
+    row.append(el('span', 'file-raw-num', String(num)), el('span', 'file-raw-code', lines[i] || ' '));
+    table.append(row);
+  }
+  filePreviewRaw.replaceChildren(table);
+  updateFilePreviewMode(filePreviewState.mode, true);
+}
+async function openMarkdownFile(path, { line = null, endLine = null, label = '', pushHistory = false, mode = null } = {}) {
+  if (!session || !path) return;
+  if (pushHistory && filePreviewState) {
+    filePreviewHistory.push({
+      path: filePreviewState.path,
+      line: filePreviewState.line,
+      endLine: filePreviewState.endLine,
+      label: filePreviewState.label,
+      mode: filePreviewState.mode,
+    });
+  } else if (!filePreview.open) {
+    filePreviewHistory = [];
+  }
+  const seq = ++filePreviewSeq;
+  filePreviewAbort?.abort();
+  filePreviewAbort = new AbortController();
+  const nextMode = mode || 'rendered';
+  filePreviewState = { path, line, endLine, label, mode: nextMode, doc: null };
+  filePreviewBack.hidden = !filePreviewHistory.length;
+  filePreviewTitle.textContent = label || path.split('/').pop() || t('Markdown preview');
+  filePreviewPath.textContent = path + (line ? ' · L' + line + (endLine && endLine !== line ? '–' + endLine : '') : '');
+  filePreviewPath.title = path;
+  filePreviewPath.hidden = false;
+  filePreviewPath.classList.toggle('clickable', Boolean(line));
+  filePreviewStatus.textContent = t('Loading file…');
+  filePreviewStatus.hidden = false;
+  filePreviewMarkdown.hidden = true;
+  filePreviewRaw.hidden = true;
+  filePreviewCopy.disabled = true;
+  fileModeRendered.setAttribute('aria-selected', String(nextMode !== 'raw'));
+  fileModeRaw.setAttribute('aria-selected', String(nextMode === 'raw'));
+  if (!filePreview.open) filePreview.showModal();
+  try {
+    const query = new URLSearchParams({ path });
+    const doc = await api('sessions/' + encodeURIComponent(session.id) + '/file?' + query, undefined, session.machine, filePreviewAbort.signal);
+    if (seq !== filePreviewSeq || !filePreview.open) return;
+    filePreviewState.doc = doc;
+    renderFilePreviewDoc(doc);
+  } catch (error) {
+    if (seq !== filePreviewSeq || error.name === 'AbortError') return;
+    filePreviewStatus.textContent = error.message || t('Could not load the file.');
+    filePreviewStatus.hidden = false;
+  }
+}
+fileModeRendered.onclick = () => updateFilePreviewMode('rendered', false);
+fileModeRaw.onclick = () => updateFilePreviewMode('raw', true);
+filePreviewPath.onclick = () => {
+  if (filePreviewState?.line && filePreviewState?.doc) updateFilePreviewMode('raw', true);
+};
+filePreviewBack.onclick = () => {
+  const prev = filePreviewHistory.pop();
+  if (prev) openMarkdownFile(prev.path, { line: prev.line, endLine: prev.endLine, label: prev.label, mode: prev.mode });
+};
+filePreviewRefresh.onclick = () => {
+  if (!filePreviewState) return;
+  openMarkdownFile(filePreviewState.path, {
+    line: filePreviewState.line,
+    endLine: filePreviewState.endLine,
+    label: filePreviewState.label,
+    mode: filePreviewState.mode,
+  });
+};
+filePreviewCopy.onclick = async () => {
+  const content = filePreviewState?.doc?.content;
+  if (typeof content !== 'string') return;
+  const ok = await copyText(content);
+  filePreviewCopy.replaceChildren(icon(ok ? 'check' : 'x'));
+  filePreviewCopy.classList.toggle('copied', ok);
+  setTimeout(() => {
+    filePreviewCopy.classList.remove('copied');
+    filePreviewCopy.replaceChildren(icon('copy'));
+  }, 1600);
+};
+$('file-preview-close').onclick = () => filePreview.close();
+filePreview.addEventListener('click', event => {
+  if (event.target === filePreview) filePreview.close();
+});
+filePreview.addEventListener('close', () => {
+  filePreviewSeq++;
+  filePreviewAbort?.abort();
+  filePreviewAbort = null;
+  filePreviewState = null;
+  filePreviewHistory = [];
+  filePreviewMarkdown.replaceChildren();
+  filePreviewRaw.replaceChildren();
+});
+
+function markdownFileChip(label, target, inFileViewer) {
+  const chip = btn('file-chip', [icon('file'), el('span', '', label)], () => {
+    openMarkdownFile(target.path, { line: target.line, endLine: target.endLine, label, pushHistory: inFileViewer });
+  }, t('Open file: {name}', { name: target.path }));
+  chip.setAttribute('aria-haspopup', 'dialog');
+  return chip;
+}
+function markdownFileLink(link, target, inFileViewer) {
+  link.setAttribute('href', '#');
+  link.removeAttribute('target');
+  link.classList.add('file-link');
+  link.setAttribute('aria-haspopup', 'dialog');
+  link.title = target.path;
+  link.addEventListener('click', event => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    openMarkdownFile(target.path, {
+      line: target.line,
+      endLine: target.endLine,
+      label: link.textContent.trim(),
+      pushHistory: inFileViewer,
+    });
+  });
+}
+
 /* ---------- markdown ---------- */
 // File references belong to the execution machine. Render their labels without
 // asking the browser to navigate to a local file or fetching the destination.
@@ -185,7 +423,7 @@ const md = (() => {
   } catch { return null; }
 })();
 const ALLOWED_TAGS = new Set(['A', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'EM', 'STRONG', 'DEL', 'S', 'HR', 'BR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'SPAN', 'SUP', 'SUB']);
-function responseImageUrl(value) {
+function responseImageUrl(value, baseDir = '') {
   if (!session || !value) return;
   if (/^https:\/\//i.test(value)) {
     try {
@@ -199,14 +437,15 @@ function responseImageUrl(value) {
   let path;
   try { path = decodeURIComponent(value); } catch { return; }
   if (!/\.(png|jpe?g|gif|webp)$/i.test(path)) return;
+  if (baseDir && !path.startsWith('/')) path = resolveRelativePath(baseDir, path);
   const query = new URLSearchParams({ path });
   return apiUrl('sessions/' + encodeURIComponent(session.id) + '/image?' + query, session.machine);
 }
-function sanitize(root) {
+function sanitize(root, { baseDir = '', inFileViewer = false } = {}) {
   for (const node of [...root.querySelectorAll('*')]) {
     if (!node.isConnected && node.getRootNode() !== root) continue;
     if (node.tagName === 'IMG') {
-      const source = responseImageUrl(node.getAttribute('src'));
+      const source = responseImageUrl(node.getAttribute('src'), baseDir);
       const alt = node.getAttribute('alt') || t('Reply image');
       if (!source) { node.replaceWith(document.createTextNode(alt)); continue; }
       const image = el('img', 'reply-image');
@@ -224,15 +463,29 @@ function sanitize(root) {
       } else node.replaceWith(imageButton(image, 'inline-image-trigger'));
       continue;
     }
+    if (node.tagName === 'CODE' && !node.closest('pre') && !node.closest('a')) {
+      const title = node.getAttribute('title');
+      const target = title && /^file:\/\/\//i.test(title)
+        ? parseMarkdownTarget(title)
+        : !title ? parseMarkdownTarget(node.textContent.trim(), baseDir) : null;
+      if (target) {
+        node.replaceWith(markdownFileChip(node.textContent, target, inFileViewer));
+        continue;
+      }
+    }
     if (!ALLOWED_TAGS.has(node.tagName)) { node.replaceWith(document.createTextNode(node.textContent)); continue; }
     for (const { name, value } of [...node.attributes]) {
       if (name === 'href' && node.tagName === 'A') {
         if (!/^(https?:|mailto:)/i.test(value.trim())) {
-          const source = responseImageUrl(value);
+          const source = responseImageUrl(value, baseDir);
           if (source) { node.setAttribute('href', source); previewLink(node, source); }
-          else { node.removeAttribute('href'); node.classList.add('dead-link'); }
+          else {
+            const mdTarget = parseMarkdownTarget(value, baseDir);
+            if (mdTarget) markdownFileLink(node, mdTarget, inFileViewer);
+            else { node.removeAttribute('href'); node.classList.add('dead-link'); }
+          }
         } else if (/^https:\/\/[^?#]+\.(png|jpe?g|gif|webp)(?:[?#]|$)/i.test(value)) {
-          const source = responseImageUrl(value);
+          const source = responseImageUrl(value, baseDir);
           if (source) previewLink(node, source);
         }
       } else if (name === 'style') {
@@ -277,12 +530,12 @@ function enhance(root) {
     wrap.append(table);
   }
 }
-function renderMarkdown(target, text) {
+function renderMarkdown(target, text, options) {
   if (!md) { target.classList.add('plain'); target.textContent = text; return; }
   const template = document.createElement('template');
   try { template.innerHTML = md.render(text); }
   catch { target.classList.add('plain'); target.textContent = text; return; }
-  sanitize(template.content);
+  sanitize(template.content, options);
   enhance(template.content);
   target.classList.remove('plain');
   target.replaceChildren(template.content);
@@ -3830,7 +4083,7 @@ document.addEventListener('click', event => {
   if (menuFor && !event.target.closest('.menu, .more')) { menuFor = ''; drawNav(); }
 });
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.key !== 'Escape' || imagePreview.open || $('folder-dialog').open || settingsDialog.open || quotaDialog.open || $('quick-dialog')?.open) return;
+  if (event.defaultPrevented || event.key !== 'Escape' || imagePreview.open || filePreview.open || $('folder-dialog').open || settingsDialog.open || quotaDialog.open || $('quick-dialog')?.open) return;
   if (menuFor) {
     const key = menuFor;
     menuFor = '';
