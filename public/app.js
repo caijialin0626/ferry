@@ -492,9 +492,7 @@ function sanitize(root, { baseDir = '', inFileViewer = false } = {}) {
     }
     if (node.tagName === 'CODE' && !node.closest('pre') && !node.closest('a')) {
       const title = node.getAttribute('title');
-      const target = title && /^file:\/\/\//i.test(title)
-        ? parseMarkdownTarget(title)
-        : !title ? parseMarkdownTarget(node.textContent.trim(), baseDir) : null;
+      const target = title && /^file:\/\/\//i.test(title) ? parseMarkdownTarget(title) : null;
       if (target) {
         node.replaceWith(markdownFileChip(node.textContent, target, inFileViewer));
         continue;
