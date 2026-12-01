@@ -69,6 +69,7 @@ test('multi-account Web authenticates users independently and isolates backends 
     FERRY_CODEX_BIN: cli,
     FERRY_CLAUDE_BIN: join(dir, 'absent-claude'),
     FERRY_AGY_BIN: join(dir, 'absent-agy'),
+    FERRY_DSH_BIN: join(dir, 'absent-dsh'),
     FERRY_CODEX_APP_SERVER_SOCKET: join(dir, 'absent.sock'),
   });
   startProc(t, 'src/host.mjs', hostEnv(portA, tokenA, join(dir, 'host-a')));
