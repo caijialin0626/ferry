@@ -342,7 +342,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',raw=>{
   }
   const initial = await call('overview');
   assert.equal(initial.machine.name, hostname());
-  assert.deepEqual(initial.agents.map(a => a.available), [false, true, true, false]);
+  assert.deepEqual(initial.agents.map(a => a.available), [false, true, true]);
   const agyAcceptsVideo = initial.machine.videoInput && initial.agents.find(a => a.id === 'agy').videoInput !== false;
   const agyModels = (await call('agents/agy/options')).models;
   assert.equal(agyModels[1].id, 'gemini-fixture-high');

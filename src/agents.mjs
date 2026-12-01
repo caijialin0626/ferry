@@ -1053,7 +1053,7 @@ export const adapters = new Map([
   ['codex', { name: 'Codex', file: process.env.FERRY_CODEX_BIN || bundledCodex || 'codex', run: runCodex, branch: forkCodex }],
   ['claude', { name: 'Claude Code', file: process.env.FERRY_CLAUDE_BIN || 'claude', run: runClaude, branch: async () => null }],
   ['agy', { name: 'Antigravity', file: process.env.FERRY_AGY_BIN || 'agy', run: runAgy, sideOnly: true, branch: async () => null }],
-  ['dsh', { name: 'DeepSeek Harness', file: process.env.FERRY_DSH_BIN || 'dsh', run: runDsh, videoInput: false }],
+  ['dsh', { name: 'DeepSeek Harness', file: process.env.FERRY_DSH_BIN || 'dsh', run: runDsh, videoInput: false, optional: true }],
 ]);
 
 const effortNames = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
@@ -1262,14 +1262,15 @@ export function agentOptions(agent, refresh = false) {
 }
 
 export async function discoverAgents() {
-  return Promise.all([...adapters].map(async ([id, adapter]) => {
-    if (!adapter.file) return { id, name: adapter.name, available: false };
+  const results = await Promise.all([...adapters].map(async ([id, adapter]) => {
+    if (!adapter.file) return adapter.optional ? null : { id, name: adapter.name, available: false };
     try {
       const { stdout } = await exec(adapter.file, ['--version'], { timeout: 3500, maxBuffer: 8192, env: cliEnv() });
       return { id, name: adapter.name, version: stdout.trim(), available: true,
         ...(adapter.videoInput === false && { videoInput: false }) };
     } catch {
-      return { id, name: adapter.name, available: false };
+      return adapter.optional ? null : { id, name: adapter.name, available: false };
     }
   }));
+  return results.filter(Boolean);
 }
