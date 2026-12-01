@@ -110,6 +110,7 @@ test('GET /api/sessions/:id/file serves project and linked Markdown files while 
     FERRY_CODEX_BIN: cli,
     FERRY_CLAUDE_BIN: join(dir, 'absent-claude'),
     FERRY_AGY_BIN: join(dir, 'absent-agy'),
+    FERRY_DSH_BIN: join(dir, 'absent-dsh'),
     FERRY_CODEX_APP_SERVER_SOCKET: join(dir, 'absent.sock'),
   });
   startProc(t, 'src/web.mjs', {

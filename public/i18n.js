@@ -103,6 +103,7 @@ const zh = {
   "File not found.": "未找到该文件。",
   "Only Markdown files can be opened right now.": "目前仅支持打开 Markdown 文件。",
   "This file cannot be opened.": "无法打开该文件。",
+  "DeepSeek Harness does not support image attachments in headless mode.": "DeepSeek Harness 无头模式暂不支持图片附件。",
   "Chat actions": "对话操作",
   "Close": "关闭",
   "New side chat": "新建侧边聊天",

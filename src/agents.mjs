@@ -826,11 +826,234 @@ async function runCodexConnection({ file, cwd, nativeId, prompt, model, effort, 
   }
 }
 
+function unquoteYaml(value) {
+  const text = value.trim();
+  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/g, "'");
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text); } catch { return text.slice(1, -1); }
+  }
+  return text;
+}
+
+export function parseDshConfig(text) {
+  let section = '';
+  let inConfig = false;
+  let inProviders = false;
+  let providerId = '';
+  let inModels = false;
+  let currentModel = null;
+  let inEfforts = false;
+  let defaultProvider = '';
+  let defaultModel = '';
+  let defaultEffort = '';
+  const providers = [];
+  let currentProvider = null;
+
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const line = rawLine.trim();
+
+    if (indent === 0 && line.startsWith('- id:')) {
+      section = unquoteYaml(line.slice(5));
+      inConfig = false;
+      inProviders = false;
+      providerId = '';
+      currentProvider = null;
+      inModels = false;
+      currentModel = null;
+      inEfforts = false;
+      continue;
+    }
+    if (section !== 'agent-default-model' && section !== 'llm-pi-ai') continue;
+
+    if (indent === 2) {
+      inConfig = line === 'config:';
+      inProviders = false;
+      inModels = false;
+      currentModel = null;
+      inEfforts = false;
+      continue;
+    }
+    if (!inConfig) continue;
+
+    if (section === 'agent-default-model' && indent === 4) {
+      const m = /^(provider|model|reasoningEffort):\s*(.*)$/.exec(line);
+      if (!m) continue;
+      const val = unquoteYaml(m[2]);
+      if (m[1] === 'provider') defaultProvider = val;
+      else if (m[1] === 'model') defaultModel = val;
+      else if (m[1] === 'reasoningEffort' && val && val !== 'null' && val !== '~') defaultEffort = val;
+      continue;
+    }
+
+    if (section === 'llm-pi-ai') {
+      if (indent === 4) {
+        inProviders = line === 'providers:';
+        providerId = '';
+        currentProvider = null;
+        inModels = false;
+        currentModel = null;
+        inEfforts = false;
+        continue;
+      }
+      if (!inProviders) continue;
+      if (indent === 6 && line.endsWith(':')) {
+        providerId = unquoteYaml(line.slice(0, -1));
+        currentProvider = { id: providerId, displayName: '', models: [] };
+        providers.push(currentProvider);
+        inModels = false;
+        currentModel = null;
+        inEfforts = false;
+        continue;
+      }
+      if (!currentProvider) continue;
+      if (indent === 8) {
+        inEfforts = false;
+        currentModel = null;
+        if (line === 'models:') {
+          inModels = true;
+        } else {
+          inModels = false;
+          const m = /^displayName:\s*(.+)$/.exec(line);
+          if (m) currentProvider.displayName = unquoteYaml(m[1]);
+        }
+        continue;
+      }
+      if (!inModels) continue;
+      if (indent === 10 && line.startsWith('- ')) {
+        inEfforts = false;
+        currentModel = { id: '', name: '', efforts: [] };
+        currentProvider.models.push(currentModel);
+        const m = /^-\s*id:\s*(.+)$/.exec(line);
+        if (m) currentModel.id = unquoteYaml(m[1]);
+        continue;
+      }
+      if (!currentModel) continue;
+      if (indent === 12) {
+        inEfforts = false;
+        const m = /^(id|name|reasoningEfforts):\s*(.*)$/.exec(line);
+        if (!m) continue;
+        if (m[1] === 'id') currentModel.id = unquoteYaml(m[2]);
+        else if (m[1] === 'name') currentModel.name = unquoteYaml(m[2]);
+        else if (m[1] === 'reasoningEfforts' && m[2].trim() === '') inEfforts = true;
+        continue;
+      }
+      if (inEfforts && indent === 14) {
+        const m = /^([a-zA-Z0-9_-]+):/.exec(line);
+        if (m && m[1] !== 'off') currentModel.efforts.push(m[1]);
+      }
+    }
+  }
+
+  return { defaultProvider, defaultModel, defaultEffort, providers };
+}
+
+function dshToolText(tool, input) {
+  const args = input && typeof input === 'object' ? input : {};
+  if ((tool === 'bash' || tool === 'pwsh' || tool === 'shell') && typeof args.command === 'string') {
+    return 'Shell · ' + args.command;
+  }
+  const file = args.file_path || args.path || args.filePath;
+  if (typeof file === 'string' && file) {
+    const label = tool === 'read' || tool === 'view_file' ? 'Read' : tool === 'write' || tool === 'edit' || tool === 'str_replace_editor' ? 'Edit' : tool;
+    return label + ' · ' + file;
+  }
+  if (typeof args.pattern === 'string' && args.pattern) {
+    const label = tool === 'glob' ? 'Find' : tool === 'grep' ? 'Search' : tool;
+    return label + ' · ' + args.pattern;
+  }
+  const detail = typeof args.query === 'string' ? args.query : typeof args.url === 'string' ? args.url : '';
+  return detail ? tool + ' · ' + detail : String(tool || 'Tool');
+}
+
+async function runDsh({ file, cwd, nativeId, prompt, model, effort, images = [], signal, emit, saveNative }) {
+  if (images.length) throw new Error('DeepSeek Harness does not support image attachments in headless mode.');
+  let patchDir;
+  let patchFile;
+  try {
+    if (model || effort) {
+      let provider = '';
+      let modelId = model || '';
+      if (modelId.includes('/')) {
+        const idx = modelId.indexOf('/');
+        provider = modelId.slice(0, idx);
+        modelId = modelId.slice(idx + 1);
+      }
+      if (!provider || !modelId) {
+        const dumped = await exec(file, ['--profile', 'headless', '--dump-config'],
+          { signal, timeout: 10000, maxBuffer: 1024 * 1024, env: cliEnv() }).then(r => parseDshConfig(r.stdout)).catch(() => null);
+        if (!provider) provider = dumped?.defaultProvider || '';
+        if (!modelId) modelId = dumped?.defaultModel || '';
+      }
+      if (provider && modelId) {
+        patchDir = await mkdtemp(join(tmpdir(), 'ferry-dsh-'));
+        patchFile = join(patchDir, 'model.yml');
+        const lines = [
+          '- id: agent-default-model',
+          '  config:',
+          '    provider: ' + JSON.stringify(provider),
+          '    model: ' + JSON.stringify(modelId),
+          ...(effort ? ['    reasoningEffort: ' + JSON.stringify(effort)] : []),
+          '',
+        ];
+        await writeFile(patchFile, lines.join('\n'), { mode: 0o600 });
+      }
+    }
+
+    const args = ['--profile', 'headless'];
+    if (patchFile) args.push('--patch', patchFile);
+    args.push('--json', '--permission-mode', 'danger-full-access', '--approval-policy', 'never');
+    if (nativeId) args.push('--session-id', nativeId);
+    args.push('-');
+
+    const process = nativeProcess(file, args, cwd, signal);
+    process.child.stdin.end(prompt);
+
+    let savedId = nativeId || '';
+    let emittedText = false;
+    let turnError = '';
+    for await (const line of process.lines) {
+      const msg = parse(line);
+      if (!msg || typeof msg !== 'object') continue;
+      if (msg.type === 'session' && typeof msg.sessionId === 'string' && msg.sessionId) {
+        if (!savedId) { savedId = msg.sessionId; saveNative(savedId); }
+      } else if (msg.type === 'tool_call') {
+        emit('tool', dshToolText(msg.tool, msg.input));
+      } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text) {
+        emit('delta', (emittedText ? '\n\n' : '') + msg.text);
+        emittedText = true;
+      } else if (msg.type === 'final') {
+        if (typeof msg.sessionId === 'string' && msg.sessionId && !savedId) {
+          savedId = msg.sessionId;
+          saveNative(savedId);
+        }
+        if (!emittedText && typeof msg.text === 'string' && msg.text) {
+          emit('delta', msg.text);
+          emittedText = true;
+        }
+        if (msg.reason?.kind === 'error') {
+          turnError = msg.reason.error?.message || 'DeepSeek Harness ended with an error.';
+        }
+      } else if (msg.type === 'error') {
+        turnError = msg.message || msg.error?.message || 'DeepSeek Harness failed.';
+      }
+    }
+    const exit = await process.closed;
+    signal.throwIfAborted();
+    if (turnError) throw new Error(turnError);
+    if (exit.code !== 0) throw new Error(exit.stderr.trim() || 'DeepSeek Harness exited with code ' + exit.code);
+  } finally {
+    if (patchDir) await rm(patchDir, { recursive: true, force: true });
+  }
+}
+
 const bundledCodex = desktopCodex();
 export const adapters = new Map([
   ['codex', { name: 'Codex', file: process.env.FERRY_CODEX_BIN || bundledCodex || 'codex', run: runCodex, branch: forkCodex }],
   ['claude', { name: 'Claude Code', file: process.env.FERRY_CLAUDE_BIN || 'claude', run: runClaude, branch: async () => null }],
   ['agy', { name: 'Antigravity', file: process.env.FERRY_AGY_BIN || 'agy', run: runAgy, sideOnly: true, branch: async () => null }],
+  ['dsh', { name: 'DeepSeek Harness', file: process.env.FERRY_DSH_BIN || 'dsh', run: runDsh, videoInput: false }],
 ]);
 
 const effortNames = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
@@ -971,7 +1194,44 @@ async function listAgyModels() {
   return { models: [{ id: '', name: 'Default model', efforts: [], imageInput: true }, ...models], defaultEffort: '' };
 }
 
+async function listDshModels() {
+  const { stdout } = await exec(adapters.get('dsh').file, ['--profile', 'headless', '--dump-config'],
+    { timeout: 10000, maxBuffer: 1024 * 1024, env: cliEnv() });
+  const parsed = parseDshConfig(stdout);
+  const multiProvider = parsed.providers.length > 1;
+  const models = [];
+  for (const provider of parsed.providers) {
+    for (const model of provider.models) {
+      const id = `${provider.id}/${model.id}`;
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:/\[\]-]{0,91}$/.test(id)) continue;
+      const label = model.name || model.id;
+      models.push({
+        id,
+        name: multiProvider ? `${provider.displayName || provider.id} · ${label}` : label,
+        efforts: effortOptions(model.efforts),
+        defaultEffort: '',
+        imageInput: false,
+      });
+    }
+  }
+  const activeId = parsed.defaultProvider && parsed.defaultModel ? `${parsed.defaultProvider}/${parsed.defaultModel}` : '';
+  const active = models.find(item => item.id === activeId);
+  const defaultName = active?.name || parsed.defaultModel || '';
+  const defaultEffort = parsed.defaultEffort || '';
+  return {
+    models: [{
+      id: '',
+      name: defaultName ? 'Default · ' + defaultName : 'Default model',
+      efforts: active?.efforts || [],
+      defaultEffort,
+      imageInput: false,
+    }, ...models],
+    defaultEffort,
+  };
+}
+
 function catalogFallback(agent) {
+  if (agent === 'dsh') return { models: [{ id: '', name: 'Default model', efforts: [], imageInput: false }], defaultEffort: '', unavailable: true };
   if (agent !== 'claude') return { models: [{ id: '', name: 'Default model', efforts: [], imageInput: true }], defaultEffort: '', unavailable: true };
   const efforts = effortOptions(['low', 'medium', 'high', 'xhigh', 'max']);
   return { models: [{ id: '', name: 'Default model' }, { id: 'sonnet', name: 'Sonnet' },
@@ -984,7 +1244,7 @@ export function agentOptions(agent, refresh = false) {
   modelCatalogs.set(agent, cached);
   if (!refresh && cached.until > Date.now()) return Promise.resolve(cached.value);
   if (!cached.pending) {
-    const catalog = (agent === 'claude' ? listClaudeModels : agent === 'agy' ? listAgyModels : listCodexModels)();
+    const catalog = (agent === 'claude' ? listClaudeModels : agent === 'agy' ? listAgyModels : agent === 'dsh' ? listDshModels : listCodexModels)();
     cached.pending = catalog.then(value => {
       const catalogUpdatedAt = Date.now();
       cached.until = catalogUpdatedAt + 5 * 60_000;

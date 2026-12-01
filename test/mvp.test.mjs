@@ -302,7 +302,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',raw=>{
   const token = 'test-host-' + randomUUID();
   const code = 'test-login-' + randomUUID();
   const host = await boot('src/host.mjs', { FERRY_HOST_PORT: await freePort(), FERRY_HOST_TOKEN: token, FERRY_HOST_DATA: join(tmp, 'state'),
-    FERRY_CLAUDE_BIN: file, FERRY_AGY_BIN: agy,
+    FERRY_CLAUDE_BIN: file, FERRY_AGY_BIN: agy, FERRY_DSH_BIN: join(tmp, 'not-installed-dsh'),
     FERRY_CODEX_BIN: join(tmp, 'not-installed'), FERRY_MACHINE_NAME: 'old configured label' });
   t.after(() => host.child.kill());
   const invitation = await issuePairingCode(join(tmp, 'state'));
@@ -342,7 +342,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',raw=>{
   }
   const initial = await call('overview');
   assert.equal(initial.machine.name, hostname());
-  assert.deepEqual(initial.agents.map(a => a.available), [false, true, true]);
+  assert.deepEqual(initial.agents.map(a => a.available), [false, true, true, false]);
   const agyAcceptsVideo = initial.machine.videoInput && initial.agents.find(a => a.id === 'agy').videoInput !== false;
   const agyModels = (await call('agents/agy/options')).models;
   assert.equal(agyModels[1].id, 'gemini-fixture-high');
