@@ -13,9 +13,9 @@
   <title>Ferry</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
-  <link rel="stylesheet" href="/style.css?v=20261130">
+  <link rel="stylesheet" href="/style.css?v=20261201">
   <script src="/vendor/markdown-it.min.js"></script>
-  <script type="module" src="/app.js?v=20261130"></script>
+  <script type="module" src="/app.js?v=20261201"></script>
 </head>
 <body>
   <p id="connection-status" class="connection-status" role="status" hidden></p>
@@ -169,6 +169,34 @@
     <div id="image-preview-stage">
       <p id="image-preview-status" role="status" hidden></p>
       <img id="image-preview-image" alt="" referrerpolicy="no-referrer" hidden>
+    </div>
+  </dialog>
+
+  <dialog id="file-preview" aria-labelledby="file-preview-title">
+    <div class="file-preview-shell">
+      <header class="file-preview-header">
+        <div class="file-preview-title-wrap">
+          <button id="file-preview-back" class="icon-btn" type="button" aria-label="Back" hidden><span data-icon="arrow-left"></span></button>
+          <div class="file-preview-heading">
+            <h2 id="file-preview-title">Markdown preview</h2>
+            <p id="file-preview-path" class="file-preview-path" hidden></p>
+          </div>
+        </div>
+        <div class="file-preview-actions">
+          <div class="segmented file-preview-mode" role="tablist" aria-label="View mode">
+            <button id="file-mode-rendered" class="segmented-option" type="button" role="tab" aria-selected="true">Preview</button>
+            <button id="file-mode-raw" class="segmented-option" type="button" role="tab" aria-selected="false">Source</button>
+          </div>
+          <button id="file-preview-refresh" class="icon-btn" type="button" aria-label="Refresh file"><span data-icon="refresh"></span></button>
+          <button id="file-preview-copy" class="icon-btn" type="button" aria-label="Copy file content"><span data-icon="copy"></span></button>
+          <button id="file-preview-close" class="icon-btn" type="button" aria-label="Close file preview" autofocus><span data-icon="x"></span></button>
+        </div>
+      </header>
+      <div id="file-preview-body">
+        <p id="file-preview-status" class="file-preview-status" role="status" hidden></p>
+        <article id="file-preview-markdown" class="markdown" hidden></article>
+        <div id="file-preview-raw" class="file-preview-raw" hidden></div>
+      </div>
     </div>
   </dialog>
 

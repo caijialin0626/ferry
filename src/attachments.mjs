@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { HttpError, maxImages } from './common.mjs';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { one } from './db.mjs';
 
 const imageLimit = 2 * 1024 * 1024;
@@ -15,6 +16,8 @@ const formats = {
 };
 
 const replyImageLimit = 12 * 1024 * 1024;
+const markdownFileLimit = 2 * 1024 * 1024;
+export const markdownFilePattern = /\.(?:md|markdown)$/i;
 const videoLimit = 8 * 1024 * 1024;
 export const videoExtensions = new Map([['video/mp4', 'mp4'], ['video/quicktime', 'mov'], ['video/webm', 'webm']]);
 
@@ -79,6 +82,63 @@ export async function readLinkedReplyImage(db, sessionId, path) {
   if (!image) throw new HttpError(404, 'The original image is no longer available.');
   await addAttachment(db, sessionId, message.id, { ...image, id, name: filename }, 0, true);
   return image;
+}
+
+export async function readMarkdownFile(path) {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
+  if (!handle) return;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > markdownFileLimit) return;
+    const content = Buffer.alloc(info.size);
+    if (info.size) {
+      const { bytesRead } = await handle.read(content, 0, content.length, 0);
+      if (bytesRead !== content.length) return;
+      if (content.includes(0)) return;
+    }
+    return { content: content.toString('utf8'), size: info.size, updatedAt: Math.round(info.mtimeMs) };
+  } finally { await handle.close(); }
+}
+
+function normalizeLinkPath(raw) {
+  if (typeof raw !== 'string') return '';
+  const withoutHash = raw.split('#')[0];
+  if (/^file:\/\//i.test(withoutHash)) {
+    try { return fileURLToPath(withoutHash); } catch { return ''; }
+  }
+  try { return decodeURIComponent(withoutHash); } catch { return withoutHash; }
+}
+
+export function hasMarkdownReference(text, path) {
+  for (const link of text.matchAll(/\]\([ \t]*(?:<([^>\r\n]+)>|([^\s<>()]+))(?:[ \t]+["'][^\r\n]*?["'])?[ \t]*\)/g)) {
+    const raw = link[1] ?? link[2];
+    const target = normalizeLinkPath(raw);
+    if (target && (target === path || (isAbsolute(target) && resolve(target) === path))) return true;
+  }
+  for (const code of text.matchAll(/`([^`\r\n]+)`/g)) {
+    const raw = code[1].trim().replace(/(?::\d+(?:[-–]\d+)?|#L\d+(?:-L?\d+)?)$/i, '');
+    if (raw && (raw === path || (isAbsolute(raw) && resolve(raw) === path))) return true;
+  }
+  return false;
+}
+
+export async function readLinkedMarkdownFile(db, sessionId, path) {
+  if (!isAbsolute(path) || path.length > 4096 || path.includes('\0') || !markdownFilePattern.test(path)) {
+    throw new HttpError(404, 'File not found.');
+  }
+  const resolved = resolve(path);
+  const filename = basename(resolved);
+  const contains = value => '%' + value.replace(/[!%_]/g, '!$&') + '%';
+  const { rows } = await db.query(`SELECT id,text FROM messages WHERE session=$1 AND role='agent'
+    AND (text LIKE $2 ESCAPE '!' OR text LIKE $3 ESCAPE '!' OR text LIKE $4 ESCAPE '!') ORDER BY position DESC`,
+    [sessionId, contains(filename), contains(encodeURI(filename)), contains(encodeURIComponent(filename))]);
+  const message = rows.find(row => hasMarkdownReference(row.text, resolved));
+  if (!message) throw new HttpError(404, 'File not found.');
+  const file = await realpath(resolved).catch(() => null);
+  if (!file || !markdownFilePattern.test(file)) throw new HttpError(404, 'File not found.');
+  const doc = await readMarkdownFile(file);
+  if (!doc) throw new HttpError(404, 'This file cannot be opened.');
+  return { path: file, name: basename(file), relativePath: '', ...doc };
 }
 
 export function readImages(value = []) {

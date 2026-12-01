@@ -6,10 +6,14 @@ import { open, realpath, stat, readdir, unlink, mkdir, rm } from 'node:fs/promis
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { homedir, hostname } from 'node:os';
 import { one, openDatabase, withTransaction } from './db.mjs';
 import { adapters, agentOptions, discoverAgents } from './agents.mjs';
-import { addAttachment, fileMediaType, readFiles, readImages, readLinkedReplyImage, readReplyImage, readVideo, videoExtensions } from './attachments.mjs';
+import {
+  addAttachment, fileMediaType, markdownFilePattern, readFiles, readImages,
+  readLinkedMarkdownFile, readLinkedReplyImage, readMarkdownFile, readReplyImage, readVideo, videoExtensions,
+} from './attachments.mjs';
 import { userAnswers } from './questions.mjs';
 import { HttpError, body, failure, json, maxImages, sameSecret, secret, sendLimit, sse } from './common.mjs';
 import { hostData as data, openPairing } from './pairing.mjs';
@@ -470,6 +474,42 @@ async function projectImage(session, path) {
   return image;
 }
 
+async function projectMarkdownFile(session, rawPath) {
+  let path = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!path || path.length > 4096 || path.includes('\0')) throw new HttpError(404, 'File not found.');
+  path = path.split('#')[0];
+  if (/^file:\/\//i.test(path)) {
+    try { path = fileURLToPath(path); } catch { throw new HttpError(404, 'File not found.'); }
+  }
+  if (!path || path.length > 4096 || path.includes('\0') || !markdownFilePattern.test(path)) {
+    throw new HttpError(400, 'Only Markdown files can be opened right now.');
+  }
+  const project = await getProject(session.project);
+  const absolute = isAbsolute(path);
+  const root = await directory(session.project === recentProject ? recentWorkspace : project.directory).catch(error => {
+    if (!absolute) throw error;
+  });
+  const inside = candidate => {
+    const child = relative(root, candidate);
+    return child && child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child);
+  };
+  const requested = absolute ? resolve(path) : resolve(root, path);
+  const file = await realpath(requested).catch(() => null);
+  if (!root || !file || !inside(file)) {
+    if (!absolute) throw new HttpError(404, 'File not found.');
+    return readLinkedMarkdownFile(db, session.id, requested);
+  }
+  if (!markdownFilePattern.test(file)) throw new HttpError(404, 'File not found.');
+  const doc = await readMarkdownFile(file);
+  if (!doc) throw new HttpError(404, 'This file cannot be opened.');
+  return {
+    path: file,
+    name: basename(file),
+    relativePath: relative(root, file).split(sep).join('/'),
+    ...doc,
+  };
+}
+
 function optionalChoice(value, pattern) {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || (value !== '' && !pattern.test(value))) throw new HttpError(400, 'Invalid model or reasoning effort.');
@@ -655,7 +695,7 @@ const server = createServer(async (req, res) => {
       }
       throw new HttpError(405, 'Operation not supported.');
     }
-    const route = pathname.match(/^\/api\/sessions\/([a-f0-9-]{36})(?:\/(events|messages|send|answer|stop|preferences|image|branches))?$/);
+    const route = pathname.match(/^\/api\/sessions\/([a-f0-9-]{36})(?:\/(events|messages|send|answer|stop|preferences|image|file|branches))?$/);
     if (!route) throw new HttpError(404, 'Endpoint not found.');
     const [, id, action] = route;
     if (req.method === 'GET' && (!action || action === 'messages')) {
@@ -692,6 +732,11 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': mediaType, 'content-length': content.length, 'cache-control': 'private, no-store',
         'x-content-type-options': 'nosniff' });
       return res.end(content);
+    }
+    if (req.method === 'GET' && action === 'file') {
+      const file = await projectMarkdownFile(session, searchParams.get('path'));
+      res.setHeader('cache-control', 'private, no-store');
+      return json(res, 200, file);
     }
     if (req.method === 'GET' && action === 'events') {
       return events(res, id, numeric(req.headers['last-event-id'] || searchParams.get('after')));
