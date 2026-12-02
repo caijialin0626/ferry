@@ -30,6 +30,18 @@ export function openDatabase(path) {
     CREATE TABLE IF NOT EXISTS side_contexts (
       session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, context TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_references (
+      session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      source_id TEXT NOT NULL,
+      source_title TEXT NOT NULL DEFAULT '',
+      source_agent TEXT NOT NULL DEFAULT '',
+      source_machine TEXT NOT NULL DEFAULT '',
+      source_project TEXT NOT NULL DEFAULT '',
+      source_native_id TEXT NOT NULL DEFAULT '',
+      handoff_path TEXT NOT NULL DEFAULT '',
+      excerpt TEXT NOT NULL DEFAULT '',
+      injected INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS commands (
       session TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, text TEXT NOT NULL,
       request_key TEXT, PRIMARY KEY(session,id)

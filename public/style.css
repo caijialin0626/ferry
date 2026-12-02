@@ -1302,6 +1302,33 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
   max-width: min(42vw, 280px); min-height: 32px; padding: 4px 28px 4px 12px; border-radius: 999px;
   border-color: var(--line); background-color: var(--surface); font-size: 13px; font-weight: 540; box-shadow: var(--shadow-xs), var(--specular);
 }
+.chat-ref-row { flex-basis: 100%; justify-content: center; max-width: 520px; }
+.chat-ref-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; max-width: 400px; }
+.chat-ref-input {
+  width: 100%; min-height: 32px; padding: 4px 32px 4px 12px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); color: var(--ink);
+  font: 450 12.5px var(--mono); box-shadow: var(--shadow-xs), var(--specular);
+}
+.chat-ref-input::placeholder { font-family: var(--sans); color: var(--faint); font-size: 12.5px; }
+.chat-ref-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat-ref-clear { position: absolute; right: 2px; width: 26px; height: 26px; border-radius: 50%; }
+.chat-ref-preview {
+  flex-basis: 100%; margin: -2px 0 0; text-align: center;
+  font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-ref-preview[data-state="matched"] { color: var(--accent-ink); }
+.chat-ref-preview[data-state="error"] { color: var(--danger-ink); }
+.reference-banner {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 7px 16px; border-bottom: 1px solid var(--line-soft);
+  background: var(--accent-soft); color: var(--accent-ink); font-size: 12.5px;
+}
+.reference-banner .icon { width: 14px; height: 14px; flex: none; }
+.reference-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 520; }
+.reference-banner-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.reference-banner .btn.small { min-height: 26px; padding: 2px 10px; font-size: 12px; }
+#copy-session-id.copied { color: var(--accent); background: var(--accent-soft); }
 
 /* folder picker */
 .places { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1639,6 +1666,7 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
   .btn { min-height: 40px; }
   .machine-quota, .schedule-item .btn, .banner .btn { min-height: 36px; }
   .chat-destination :is(select, .select-trigger) { min-height: 44px; border-radius: 20px; }
+  .chat-ref-input { min-height: 44px; border-radius: 20px; font-size: 16px; }
   .quota-machine-field .select-trigger, #quota-refresh, #schedule-form .select-trigger { min-height: 44px; }
   .resizer { width: 16px; right: -8px; }
   .resizer::after { left: 7px; }
@@ -1746,7 +1774,7 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
   }
 }
 @container main (max-width: 500px) {
-  body:not([data-side-frame]) .top-actions :is(#origin-session, #rename-open, #pin-session, #archive-session, #schedule-open) {
+  body:not([data-side-frame]) .top-actions :is(#origin-session, #copy-session-id, #rename-open, #pin-session, #archive-session, #schedule-open) {
     display: none;
   }
   body:not([data-side-frame]) .top-actions #session-more { display: inline-grid; }

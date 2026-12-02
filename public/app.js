@@ -81,6 +81,7 @@ const ICONS = {
   keyboard: 'M4 6.5h16a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 16V8A1.5 1.5 0 0 1 4 6.5ZM6.5 10h.01M10 10h.01M13.5 10h.01M17.5 10h.01M8 14h8',
   file: 'M7 3.5h7l4.5 4.5V19a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5ZM14 3.5V8h4.5M8.5 12h7M8.5 15.5h5',
   expand: 'M15 4.5h4.5V9M9 19.5H4.5V15M19.5 4.5 14 10M4.5 19.5 10 14',
+  link: 'M10.5 13.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1.5 1.5M13.5 10.5a3.5 3.5 0 0 0-5 0L6 13a3.5 3.5 0 0 0 5 5l1.5-1.5',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -955,7 +956,7 @@ const machineName = id => machines.find(machine => machine.id === id)?.name || i
 const agentName = (id, target = machineId) => inventories.get(target)?.agents.find(agent => agent.id === id)?.name || id || 'Agent';
 const resourceKey = (target, id) => target + ':' + id;
 const sessionActions = [
-  ['origin-session', 'arrow-left'], ['rename-open', 'edit'], ['pin-session', 'pin'],
+  ['origin-session', 'arrow-left'], ['copy-session-id', 'link'], ['rename-open', 'edit'], ['pin-session', 'pin'],
   ['archive-session', 'archive'], ['schedule-open', 'clock'],
 ];
 const isCurrentSession = (id, target) => session?.id === id && machineId === target;
@@ -1486,6 +1487,110 @@ function openRename(item) {
   $('rename-title').select();
 }
 $('rename-open').onclick = () => openRename(session);
+$('copy-session-id').onclick = async () => {
+  if (!session?.id) return;
+  const ok = await copyText(session.id);
+  const button = $('copy-session-id');
+  const feedback = ok ? t('Copied session ID') : t('Copy failed');
+  button.classList.toggle('copied', ok);
+  button.title = feedback;
+  button.setAttribute('aria-label', feedback);
+  button.replaceChildren(icon(ok ? 'check' : 'x'));
+  setTimeout(() => {
+    button.classList.remove('copied');
+    button.replaceChildren(icon('link'));
+    if (session?.id) {
+      const label = t('Copy session ID') + ' · ' + session.id.slice(0, 8);
+      button.title = label;
+      button.setAttribute('aria-label', t('Copy session ID'));
+    }
+  }, 1600);
+};
+
+const UUID_EXTRACT = /([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i;
+function extractReferenceInput(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) return null;
+  let preferredMachine = '';
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      const fromQuery = parsed.searchParams.get('session') || '';
+      preferredMachine = parsed.searchParams.get('machine') || '';
+      const qMatch = UUID_EXTRACT.exec(fromQuery);
+      if (qMatch) return { id: qMatch[1].toLowerCase(), preferredMachine };
+    } catch { /* fall through */ }
+  }
+  const match = UUID_EXTRACT.exec(value);
+  return match ? { id: match[1].toLowerCase(), preferredMachine } : { invalid: true };
+}
+function findSessionById(id, preferredMachine = '') {
+  const order = [];
+  if (preferredMachine && inventories.has(preferredMachine)) order.push(preferredMachine);
+  if (inventories.has(machineId) && !order.includes(machineId)) order.push(machineId);
+  for (const key of inventories.keys()) if (!order.includes(key)) order.push(key);
+  for (const target of order) {
+    const found = inventories.get(target)?.sessions.find(item => item.id === id);
+    if (found) return { machine: target, session: found };
+  }
+  return null;
+}
+function updateReferencePreview(autoSelectProject = false) {
+  const input = $('chat-ref-id');
+  const clearBtn = $('chat-ref-clear');
+  const preview = $('chat-ref-preview');
+  if (!input || !clearBtn || !preview) return;
+  const raw = input.value.trim();
+  clearBtn.hidden = !raw;
+  if (!raw) {
+    preview.hidden = true;
+    preview.dataset.state = '';
+    preview.textContent = '';
+    return;
+  }
+  const parsed = extractReferenceInput(raw);
+  if (!parsed || parsed.invalid) {
+    preview.hidden = false;
+    preview.dataset.state = 'error';
+    preview.textContent = t('Enter a valid Session ID.');
+    return;
+  }
+  const match = findSessionById(parsed.id, parsed.preferredMachine);
+  if (match) {
+    if (autoSelectProject && !projectId && match.machine === machineId && match.session.project) {
+      const proj = projectOf(match.session.project, match.machine);
+      if (proj && !proj.archived) {
+        projectId = proj.id;
+        drawChrome();
+        drawPickers();
+      }
+    }
+    const meta = [agentName(match.session.agent, match.machine), machineName(match.machine)].filter(Boolean).join(' · ');
+    preview.hidden = false;
+    preview.dataset.state = 'matched';
+    preview.textContent = t('Linked: {title} ({meta})', { title: match.session.title || parsed.id.slice(0, 8), meta });
+  } else {
+    preview.hidden = false;
+    preview.dataset.state = 'pending';
+    preview.textContent = t('Will look up session {id} on target machine', { id: parsed.id.slice(0, 8) });
+  }
+}
+$('chat-ref-id')?.addEventListener('input', () => updateReferencePreview(true));
+$('chat-ref-clear')?.addEventListener('click', () => {
+  $('chat-ref-id').value = '';
+  updateReferencePreview(false);
+  $('chat-ref-id').focus();
+});
+$('reference-view-transcript')?.addEventListener('click', () => {
+  const ref = session?.reference;
+  if (ref?.handoffPath) openMarkdownFile(ref.handoffPath, { label: (ref.title || ref.id.slice(0, 8)) + '.md' });
+});
+$('reference-open-source')?.addEventListener('click', () => {
+  const ref = session?.reference;
+  if (!ref?.id) return;
+  const match = findSessionById(ref.id);
+  if (match) void openSession(match.session.id, { target: match.machine }).catch(error => setError(error.message));
+});
 $('rename-cancel').onclick = () => $('rename-dialog').close();
 $('rename-form').onsubmit = async event => {
   event.preventDefault();
@@ -2050,11 +2155,29 @@ function drawChrome() {
     $('chat-project').value = selected;
     $('chat-machine-field').hidden = Boolean(projectId || machines.length < 2);
     drawMachineOptions($('chat-machine'), machineId);
+    updateReferencePreview(false);
   }
   drawStarts();
   document.title = (session?.title || project?.name || t('New chat')) + ' · Ferry';
   const pin = $('pin-session');
   const archive = $('archive-session');
+  const copyIdBtn = $('copy-session-id');
+  copyIdBtn.hidden = !session;
+  if (session) {
+    copyIdBtn.title = t('Copy session ID') + ' · ' + session.id.slice(0, 8);
+    copyIdBtn.setAttribute('aria-label', t('Copy session ID'));
+  }
+  const refBanner = $('reference-banner');
+  const ref = session?.reference;
+  refBanner.hidden = !ref;
+  if (ref) {
+    const refMeta = [ref.agent && agentName(ref.agent, session.machine), ref.machine].filter(Boolean).join(' · ');
+    const refTitle = ref.title || ref.id.slice(0, 8);
+    $('reference-banner-text').textContent = t('Referenced: {title}', { title: refTitle }) + (refMeta ? ' · ' + refMeta : '');
+    $('reference-banner-text').title = ref.id;
+    $('reference-view-transcript').hidden = !ref.handoffPath;
+    $('reference-open-source').hidden = !findSessionById(ref.id);
+  }
   $('rename-open').hidden = !canRename(session);
   $('branches-open').hidden = !canBranch(session);
   $('branches-open').title = branchLabel(session);
@@ -3276,6 +3399,8 @@ function drawSessionLoadingTitle() {
   $('breadcrumb').textContent = [project?.name, machineName(target), item?.agent && agentName(item.agent, target)].filter(Boolean).join(' · ');
   $('breadcrumb').title = project?.directory || '';
   $('pin-session').hidden = $('archive-session').hidden = true;
+  $('copy-session-id').hidden = true;
+  $('reference-banner').hidden = true;
   $('rename-open').hidden = true;
   $('branches-open').hidden = $('origin-session').hidden = true;
   if ($('session-more')) $('session-more').hidden = true;
@@ -3768,7 +3893,20 @@ $('composer').onsubmit = async event => {
     const encodedFiles = await Promise.all(documents.map(encodeMedia));
     if (generation !== selection) return;
     if (!session) {
-      const created = await api('sessions', { project: destination, agent: chosenAgent }, target);
+      const refRaw = $('chat-ref-id')?.value.trim() || '';
+      const createPayload = { project: destination, agent: chosenAgent };
+      if (refRaw) {
+        const parsedRef = extractReferenceInput(refRaw);
+        if (!parsedRef || parsedRef.invalid) throw new Error(t('Enter a valid Session ID.'));
+        const matched = findSessionById(parsedRef.id, parsedRef.preferredMachine);
+        if (matched && matched.machine !== target) {
+          createPayload.referenceHandoff = await api('sessions/' + encodeURIComponent(parsedRef.id) + '/handoff', undefined, matched.machine);
+        } else {
+          createPayload.referenceSessionId = parsedRef.id;
+        }
+      }
+      const created = await api('sessions', createPayload, target);
+      if ($('chat-ref-id')) { $('chat-ref-id').value = ''; updateReferencePreview(false); }
       localStorage.setItem(machineKey('ra.agent.' + (destination || 'standalone'), target), created.agent);
       mergeSession(created, target);
       if (generation !== selection) { drawNav(); return; }
