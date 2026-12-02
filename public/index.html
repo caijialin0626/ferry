@@ -13,9 +13,9 @@
   <title>Ferry</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
-  <link rel="stylesheet" href="/style.css?v=20261201c">
+  <link rel="stylesheet" href="/style.css?v=20261202">
   <script src="/vendor/markdown-it.min.js"></script>
-  <script type="module" src="/app.js?v=20261201c"></script>
+  <script type="module" src="/app.js?v=20261202"></script>
 </head>
 <body>
   <p id="connection-status" class="connection-status" role="status" hidden></p>
@@ -75,6 +75,7 @@
         <div class="heading"><small id="breadcrumb"></small><h1 id="title">Ferry</h1></div>
         <div class="top-actions">
           <button id="origin-session" class="icon-btn" type="button" aria-label="Back to source chat" title="Back to source chat" hidden><span data-icon="arrow-left"></span></button>
+          <button id="copy-session-id" class="icon-btn" type="button" aria-label="Copy session ID" title="Copy session ID" hidden><span data-icon="link"></span></button>
           <button id="branches-open" class="icon-btn" type="button" aria-label="Fork and side chat" title="Fork and side chat" aria-haspopup="dialog" hidden><span data-icon="branch"></span></button>
           <button id="rename-open" class="icon-btn" type="button" aria-label="Rename chat" title="Rename chat" aria-haspopup="dialog" hidden><span data-icon="edit"></span></button>
           <button id="pin-session" class="icon-btn" type="button" hidden><span data-icon="pin"></span></button>
@@ -85,6 +86,14 @@
         </div>
       </header>
       <p id="error" class="page-error" role="status" hidden></p>
+      <div id="reference-banner" class="reference-banner" role="status" hidden>
+        <span data-icon="link"></span>
+        <span id="reference-banner-text" class="reference-banner-text"></span>
+        <div class="reference-banner-actions">
+          <button id="reference-view-transcript" class="btn small" type="button" hidden>View context</button>
+          <button id="reference-open-source" class="btn small" type="button" hidden>Open source</button>
+        </div>
+      </div>
 
       <section id="empty" class="empty" aria-labelledby="empty-title">
         <div class="empty-head">
@@ -129,6 +138,14 @@
             <label for="chat-machine">Machine</label>
             <select id="chat-machine" data-select-label="Machine"></select>
           </div>
+          <div id="chat-ref-field" class="field-row chat-ref-row">
+            <label for="chat-ref-id">Reference ID</label>
+            <div class="chat-ref-wrap">
+              <input id="chat-ref-id" class="chat-ref-input" type="text" autocomplete="off" spellcheck="false" placeholder="Optional: paste a Session ID to continue or review">
+              <button id="chat-ref-clear" class="icon-btn chat-ref-clear" type="button" aria-label="Clear reference session" hidden><span data-icon="x"></span></button>
+            </div>
+          </div>
+          <p id="chat-ref-preview" class="chat-ref-preview" role="status" hidden></p>
         </div>
         <div id="compose-box" class="compose-box">
           <div id="attachments" class="attachments" role="group" aria-label="Attachments to send" hidden></div>

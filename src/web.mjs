@@ -269,7 +269,8 @@ const server = createServer(async (req, res) => {
     let upstream;
     try {
       const send = /^\/api\/sessions\/[^/]+\/send$/.test(path);
-      const input = req.method === 'POST' ? await body(req, send ? sendLimit : undefined) : undefined;
+      const createSession = path === '/api/sessions';
+      const input = req.method === 'POST' ? await body(req, send ? sendLimit : createSession ? 512 * 1024 : undefined) : undefined;
       const payload = input && JSON.stringify(input);
       timer = setTimeout(abort, send && (input?.video || input?.files?.length) ? 300000 : 15000);
       upstream = await fetch(new URL(path + url.search, target.url), {

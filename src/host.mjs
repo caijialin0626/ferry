@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream, mkdirSync } from 'node:fs';
-import { open, realpath, stat, readdir, unlink, mkdir, rm } from 'node:fs/promises';
+import { open, realpath, stat, readdir, unlink, mkdir, rm, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -28,6 +28,7 @@ const home = await realpath(homedir());
 const recentWorkspace = join(data, 'independent');
 const fileDirectory = resolve(data, 'file-attachments');
 const videoDirectory = resolve(data, 'video-attachments');
+const handoffDirectory = resolve(data, 'handoffs');
 mkdirSync(data, { recursive: true, mode: 0o700 });
 // Different listen ports can still point at the same chat history and scheduler.
 const hostLock = new DatabaseSync(join(data, 'host-lock.sqlite'));
@@ -88,11 +89,139 @@ function turnStatus(run) {
     turn: run?.steer && !waiting && !run.controller.signal.aborted ? run.command : null };
 }
 
-function publicSession(session) {
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+async function buildSessionHandoff(source, client = db) {
+  const project = await one(client, 'SELECT directory,name FROM projects WHERE id=$1', [source.project]);
+  const projectDir = source.project === recentProject ? '' : (project?.directory || '');
+  const { rows } = await client.query(`
+    SELECT role, text, created_at FROM messages
+    WHERE session=$1 AND role IN ('user','agent','steer','answer','question','tool') AND text<>''
+    ORDER BY position DESC LIMIT 400`, [source.id]);
+  const chronological = rows.reverse();
+
+  const roleHeading = role => ({
+    user: 'User', steer: 'User (follow-up)', agent: 'Assistant',
+    question: 'Assistant Question', answer: 'User Answer', tool: 'Tool',
+  })[role] || role;
+
+  const transcriptBlocks = [];
+  let transcriptBudget = 240_000;
+  for (let i = chronological.length - 1; i >= 0 && transcriptBudget > 0; i--) {
+    const row = chronological[i];
+    const isTool = row.role === 'tool';
+    const raw = isTool ? row.text.split(/\r?\n/)[0].slice(0, 240) : row.text.slice(-32_000);
+    const block = isTool ? `- [Tool] ${raw}` : `### ${roleHeading(row.role)}\n\n${raw}`;
+    if (block.length > transcriptBudget && transcriptBlocks.length > 0) break;
+    transcriptBlocks.unshift(block.slice(-transcriptBudget));
+    transcriptBudget -= block.length + 2;
+  }
+
+  const excerptBlocks = [];
+  let excerptBudget = 22_000;
+  for (let i = chronological.length - 1; i >= 0 && excerptBudget > 0; i--) {
+    const row = chronological[i];
+    if (row.role === 'tool') continue;
+    const bodyText = row.text.length > 6000 ? row.text.slice(0, 1500) + '\n…[truncated]…\n' + row.text.slice(-4000) : row.text;
+    const block = `[${roleHeading(row.role)}]\n${bodyText}`;
+    if (block.length > excerptBudget && excerptBlocks.length > 0) break;
+    excerptBlocks.unshift(block.slice(-excerptBudget));
+    excerptBudget -= block.length + 2;
+  }
+
+  const agentName = adapters.get(source.agent)?.name || source.agent;
+  return {
+    sourceId: source.id,
+    sourceTitle: source.title || '',
+    sourceAgent: source.agent || '',
+    sourceAgentName: agentName,
+    sourceMachine: hostname(),
+    sourceProject: projectDir,
+    sourceNativeId: source.native_id || '',
+    updated: source.updated,
+    messageCount: chronological.length,
+    transcript: transcriptBlocks.join('\n\n'),
+    excerpt: excerptBlocks.join('\n\n'),
+  };
+}
+
+function validateExternalHandoff(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'Invalid referenced session payload.');
+  const sourceId = typeof raw.sourceId === 'string' ? raw.sourceId.trim().toLowerCase() : '';
+  if (!uuidPattern.test(sourceId)) throw new HttpError(400, 'Enter a valid Session ID.');
+  const clip = (val, max) => typeof val === 'string' ? val.slice(0, max) : '';
+  return {
+    sourceId,
+    sourceTitle: clip(raw.sourceTitle, 200),
+    sourceAgent: clip(raw.sourceAgent, 40),
+    sourceAgentName: clip(raw.sourceAgentName, 80) || clip(raw.sourceAgent, 40),
+    sourceMachine: clip(raw.sourceMachine, 120),
+    sourceProject: clip(raw.sourceProject, 1024),
+    sourceNativeId: clip(raw.sourceNativeId, 200),
+    transcript: clip(raw.transcript, 260_000),
+    excerpt: clip(raw.excerpt, 24_000),
+  };
+}
+
+function formatHandoffMarkdown(handoff) {
+  const lines = [
+    '# Referenced Ferry Session',
+    '',
+    `- **Session ID**: \`${handoff.sourceId}\``,
+    ...(handoff.sourceTitle ? [`- **Title**: ${handoff.sourceTitle}`] : []),
+    ...(handoff.sourceAgent ? [`- **Original Agent**: ${handoff.sourceAgentName || handoff.sourceAgent} (\`${handoff.sourceAgent}\`)`] : []),
+    ...(handoff.sourceMachine ? [`- **Original Machine**: \`${handoff.sourceMachine}\``] : []),
+    ...(handoff.sourceProject ? [`- **Original Project Directory**: \`${handoff.sourceProject}\``] : []),
+    ...(handoff.sourceNativeId ? [`- **Native Agent Session ID**: \`${handoff.sourceNativeId}\``] : []),
+    '',
+    '---',
+    '',
+    handoff.transcript || '_No messages recorded in the referenced session yet._',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function formatReferencePrompt(ref, userPrompt) {
+  const meta = [
+    `- Source Session ID: ${ref.source_id}`,
+    ...(ref.source_title ? [`- Title: ${ref.source_title}`] : []),
+    ...(ref.source_agent ? [`- Original Agent: ${adapters.get(ref.source_agent)?.name || ref.source_agent} (${ref.source_agent})`] : []),
+    ...(ref.source_machine ? [`- Original Machine: ${ref.source_machine}`] : []),
+    ...(ref.source_project ? [`- Original Project Directory: ${ref.source_project}`] : []),
+    ...(ref.source_native_id ? [`- Native Agent Session ID: ${ref.source_native_id}`] : []),
+    ...(ref.handoff_path ? [`- Full Transcript File (read this file with your file tools if you need complete history or tool logs): ${ref.handoff_path}`] : []),
+  ];
+  const parts = [
+    '<referenced_session>',
+    'The user linked a previous Ferry session for you to continue, review, or reference:',
+    ...meta,
+    ...(ref.excerpt ? ['', 'Recent conversation excerpt:', ref.excerpt] : []),
+    '</referenced_session>',
+    '',
+    userPrompt,
+  ];
+  return parts.join('\n');
+}
+
+function publicReference(row) {
+  if (!row) return null;
+  return {
+    id: row.source_id,
+    title: row.source_title || '',
+    agent: row.source_agent || '',
+    machine: row.source_machine || '',
+    project: row.source_project || '',
+    handoffPath: row.handoff_path || '',
+  };
+}
+
+function publicSession(session, reference = undefined) {
   const run = session.state === 'running' ? running.get(session.id) : undefined;
   const { text, turn } = turnStatus(run);
   return { ...session, project: session.project === recentProject ? null : session.project,
     canBranch: Boolean(session.native_id && session.branch_kind !== 'side' && adapters.get(session.agent)?.branch),
+    ...(reference !== undefined && { reference }),
     activeTurn: turn, waiting: text };
 }
 
@@ -497,6 +626,12 @@ async function projectMarkdownFile(session, rawPath) {
   const file = await realpath(requested).catch(() => null);
   if (!root || !file || !inside(file)) {
     if (!absolute) throw new HttpError(404, 'File not found.');
+    const ref = await one(db, 'SELECT handoff_path FROM session_references WHERE session=$1', [session.id]);
+    if (ref?.handoff_path && file && file === await realpath(ref.handoff_path).catch(() => null)) {
+      const doc = await readMarkdownFile(file);
+      if (!doc) throw new HttpError(404, 'This file cannot be opened.');
+      return { path: file, name: basename(file), relativePath: '', ...doc };
+    }
     return readLinkedMarkdownFile(db, session.id, requested);
   }
   if (!markdownFilePattern.test(file)) throw new HttpError(404, 'File not found.');
@@ -648,22 +783,52 @@ const server = createServer(async (req, res) => {
       return json(res, 200, result);
     }
     if (req.method === 'POST' && pathname === '/api/sessions') {
-      const input = await body(req);
+      const input = await body(req, 512 * 1024);
       if (!(input.project === null || (typeof input.project === 'string' && /^[a-f0-9-]{36}$/.test(input.project)))) {
         throw new HttpError(400, 'Choose a valid project.');
       }
       if (!(await inventoryFor()).find(agent => agent.id === input.agent && agent.available)) {
         throw new HttpError(409, 'The agent is unavailable on this machine. Detect again.');
       }
+      let handoff = null;
+      if (input.referenceHandoff !== undefined && input.referenceHandoff !== null) {
+        handoff = validateExternalHandoff(input.referenceHandoff);
+      } else if (typeof input.referenceSessionId === 'string' && input.referenceSessionId.trim()) {
+        const refId = input.referenceSessionId.trim().toLowerCase();
+        if (!uuidPattern.test(refId)) throw new HttpError(400, 'Enter a valid Session ID.');
+        const source = await getSession(refId);
+        if (!source) throw new HttpError(404, 'Referenced session not found.');
+        handoff = await buildSessionHandoff(source);
+      }
+      const newId = randomUUID();
+      let handoffPath = '';
+      if (handoff) {
+        await mkdir(handoffDirectory, { recursive: true, mode: 0o700 });
+        handoffPath = join(handoffDirectory, newId + '.md');
+        await writeFile(handoffPath, formatHandoffMarkdown(handoff), { mode: 0o600 });
+      }
       const result = await withTransaction(db, async client => {
         const project = await one(client, 'SELECT * FROM projects WHERE id=$1', [input.project ?? recentProject]);
         if (!project) throw new HttpError(404, 'Project not found.');
         if (project.archived) throw new HttpError(409, 'Restore the project first.');
-        return one(client,
+        const created = await one(client,
           "INSERT INTO sessions(id,project,agent,title,state,updated) VALUES ($1,$2,$3,'','idle',$4) RETURNING *",
-          [randomUUID(), project.id, input.agent, Date.now()]);
+          [newId, project.id, input.agent, Date.now()]);
+        if (handoff) {
+          await client.query(`
+            INSERT INTO session_references
+              (session,source_id,source_title,source_agent,source_machine,source_project,source_native_id,handoff_path,excerpt,injected)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0)`,
+            [newId, handoff.sourceId, handoff.sourceTitle, handoff.sourceAgent, handoff.sourceMachine,
+              handoff.sourceProject, handoff.sourceNativeId, handoffPath, handoff.excerpt]);
+        }
+        return created;
       });
-      return json(res, 201, publicSession(result));
+      const reference = handoff ? {
+        id: handoff.sourceId, title: handoff.sourceTitle, agent: handoff.sourceAgent,
+        machine: handoff.sourceMachine, project: handoff.sourceProject, handoffPath,
+      } : null;
+      return json(res, 201, publicSession(result, reference));
     }
     const attachmentRoute = pathname.match(/^\/api\/attachments\/([a-f0-9-]{36})$/);
     if (req.method === 'GET' && attachmentRoute) {
@@ -695,7 +860,7 @@ const server = createServer(async (req, res) => {
       }
       throw new HttpError(405, 'Operation not supported.');
     }
-    const route = pathname.match(/^\/api\/sessions\/([a-f0-9-]{36})(?:\/(events|messages|send|answer|stop|preferences|image|file|branches))?$/);
+    const route = pathname.match(/^\/api\/sessions\/([a-f0-9-]{36})(?:\/(events|messages|send|answer|stop|preferences|image|file|handoff|branches))?$/);
     if (!route) throw new HttpError(404, 'Endpoint not found.');
     const [, id, action] = route;
     if (req.method === 'GET' && (!action || action === 'messages')) {
@@ -703,12 +868,17 @@ const server = createServer(async (req, res) => {
       const page = await readHistory(db, id, before, !action, recentWorkspace);
       if (!page) throw new HttpError(404, 'Chat not found.');
       const { session, cursor, older, messages } = page;
+      const refRow = !action ? await one(db, 'SELECT * FROM session_references WHERE session=$1', [id]) : null;
       return json(res, 200, action ? { messages, older } : {
-        session: publicSession(session), messages, older, cursor, includesRecentReplies: true,
+        session: publicSession(session, publicReference(refRow)), messages, older, cursor, includesRecentReplies: true,
       });
     }
     const session = await getSession(id);
     if (!session) throw new HttpError(404, 'Chat not found.');
+    if (req.method === 'GET' && action === 'handoff') {
+      res.setHeader('cache-control', 'private, no-store');
+      return json(res, 200, await buildSessionHandoff(session));
+    }
     if (req.method === 'POST' && action === 'branches') {
       const input = await body(req);
       const { id: branchId, kind } = input;
@@ -889,17 +1059,20 @@ const server = createServer(async (req, res) => {
         const title = input.text.trim().split('\n')[0].slice(0, 60) || (images[0] ?? video ?? files[0]).name;
         await client.query("UPDATE sessions SET model=$1,effort=$2,title=CASE WHEN title='' AND custom_title=0 THEN $3 ELSE title END WHERE id=$4",
           [options.model, options.effort, title, id]);
+        const pendingRef = await one(client, 'SELECT * FROM session_references WHERE session=$1 AND injected=0', [id]);
+        if (pendingRef) await client.query('UPDATE session_references SET injected=1 WHERE session=$1', [id]);
         await saveInput(client, 'user');
         await changeState(client, id, 'running');
-        return { current, options };
+        return { current, options, pendingRef };
       });
       if (update) {
         temporaryVideo = undefined;
         temporaryDirs.length = 0;
+        const effectivePrompt = update.pendingRef ? formatReferencePrompt(update.pendingRef, prompt) : prompt;
         const run = { command: input.id, controller: new AbortController() };
         running.set(id, run);
         publish(id);
-        const task = execute(update.current, run, prompt, cwd, update.options, images).catch(console.error);
+        const task = execute(update.current, run, effectivePrompt, cwd, update.options, images).catch(console.error);
         activeTasks.add(task);
         void task.finally(() => activeTasks.delete(task));
       }
