@@ -340,6 +340,7 @@ const zh = {
   "Choose an MP4, MOV, or WebM video up to 8 MiB.": "请选择不超过 8 MiB 的 MP4、MOV 或 WebM 视频。",
   "The video data does not match its file type.": "视频数据与文件格式不匹配。",
   "Claude replied; background tasks are still running": "Claude 已回复，后台任务仍在运行",
+  "Antigravity replied; background tasks are still running": "Antigravity 已回复，后台任务仍在运行",
   "Claude Code did not enable bypassPermissions.": "Claude Code 未启用 bypassPermissions。",
   "Claude Code returned a different session ID.": "Claude Code 返回了另一个会话 ID。",
   "Claude Code did not finish this turn.": "Claude Code 未完成这一轮。",
@@ -488,6 +489,9 @@ const zhPatterns = [
   [/^(\d+) minutes$/, "$1 分钟"],
   [/^Fork · (.*)$/, "分叉 · $1"],
   [/^Side · (.*)$/, "侧聊 · $1"],
+  [/^Antigravity replied; background task still running: (.*)$/, "Antigravity 已回复，后台任务仍在运行：$1"],
+  [/^Antigravity replied; (\d+) background tasks still running: (.*)$/, "Antigravity 已回复，$1 个后台任务仍在运行：$2"],
+  [/^Antigravity replied; (\d+) background tasks still running$/, "Antigravity 已回复，$1 个后台任务仍在运行"],
 ];
 
 const dictionaries = { zh: { strings: zh, patterns: zhPatterns } };

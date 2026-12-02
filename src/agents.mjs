@@ -267,7 +267,29 @@ async function runAgyAcp({ file, cwd, nativeId, prompt, model, effort, images = 
   let nextId = 0;
   let sessionId;
   const tools = new Map();
+  const activeTools = new Map();
   const forms = new Map();
+  let repliedWithActiveTools = false;
+  let backgroundStatus = '';
+
+  function agyTaskLabel(detail, summary) {
+    const raw = (summary || detail || '').split('\n', 1)[0].replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+    return raw.length > 72 ? raw.slice(0, 71) + '…' : raw;
+  }
+
+  function reportBackground() {
+    let status = '';
+    if (repliedWithActiveTools && activeTools.size) {
+      const latest = [...activeTools.values()].filter(Boolean).at(-1) || '';
+      status = activeTools.size === 1
+        ? (latest ? `Antigravity replied; background task still running: ${latest}` : 'Antigravity replied; background tasks are still running')
+        : (latest ? `Antigravity replied; ${activeTools.size} background tasks still running: ${latest}` : `Antigravity replied; ${activeTools.size} background tasks still running`);
+    }
+    if (status === backgroundStatus) return;
+    backgroundStatus = status;
+    emit('background', status);
+  }
 
   function write(message) {
     return new Promise((resolve, reject) => process.child.stdin.write(
@@ -342,6 +364,8 @@ async function runAgyAcp({ file, cwd, nativeId, prompt, model, effort, images = 
     prompts.set(id, accepted);
     try {
       await Promise.all([sendPrompt(id, text, images), accepted.promise]);
+      repliedWithActiveTools = false;
+      reportBackground();
     } catch (error) {
       prompts.delete(id);
       throw error;
@@ -351,18 +375,28 @@ async function runAgyAcp({ file, cwd, nativeId, prompt, model, effort, images = 
   function updateTool(update) {
     const { toolCallId, title } = update;
     if (!toolCallId) return;
-    if (update.status === 'completed' || update.status === 'failed') {
+    const status = update.status;
+    const done = status === 'completed' || status === 'failed' || status === 'cancelled';
+    const live = status === 'in_progress' || status === 'pending';
+    if (done) {
       for (const [id, form] of forms) {
         if (form.toolId !== toolCallId) continue;
         form.close();
         forms.delete(id);
       }
+      activeTools.delete(toolCallId);
+      if (!activeTools.size) repliedWithActiveTools = false;
     }
     const previous = tools.get(toolCallId);
     const args = update.rawInput || update.args || {};
     const detail = args.CommandLine ? 'Shell · ' + args.CommandLine : title || previous?.detail || update.name;
-    if (!detail) return;
     const summary = args.toolSummary || previous?.summary;
+    if (live) {
+      if (!activeTools.has(toolCallId)) repliedWithActiveTools = false;
+      activeTools.set(toolCallId, agyTaskLabel(detail, summary) || activeTools.get(toolCallId) || '');
+    }
+    if (done || live) reportBackground();
+    if (!detail) return;
     const text = agyToolText(detail, summary);
     if (previous?.text === text) return;
     const index = previous?.index ?? tools.size;
@@ -395,7 +429,13 @@ async function runAgyAcp({ file, cwd, nativeId, prompt, model, effort, images = 
       const message = await read();
       if (message.method === 'session/update' && message.params?.sessionId === sessionId) {
         const update = message.params.update;
-        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') emit('delta', update.content.text);
+        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+          emit('delta', update.content.text);
+          if (activeTools.size && update.content.text.trim()) {
+            repliedWithActiveTools = true;
+            reportBackground();
+          }
+        }
         if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') updateTool(update);
       }
       if (!prompts.has(message.id)) continue;
@@ -417,6 +457,9 @@ async function runAgyAcp({ file, cwd, nativeId, prompt, model, effort, images = 
       prompts.values().next().value?.resolve();
     }
   } finally {
+    activeTools.clear();
+    repliedWithActiveTools = false;
+    reportBackground();
     setSteer(undefined);
     for (const form of forms.values()) form.close();
     for (const receipt of prompts.values()) receipt?.reject(new Error('Antigravity closed the session.'));

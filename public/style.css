@@ -797,12 +797,17 @@ body > .connection-status { position: fixed; z-index: 50; top: max(10px, env(saf
 .older { display: flex; margin: 4px auto 26px; font-size: 12.5px; min-height: 30px; border-radius: 15px; padding: 4px 14px; color: var(--muted); box-shadow: none; }
 .messages { display: flex; flex-direction: column; }
 .reply-wait {
-  display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 24px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; width: fit-content; min-height: 24px;
   margin: 0; color: var(--muted); font-size: 13px; font-weight: 500;
 }
 .reply-wait::before {
   content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px; border-radius: 50%;
   background: var(--live); animation: pulse 1.4s ease-in-out infinite;
+}
+.reply-wait-label { min-width: 0; overflow-wrap: anywhere; }
+.reply-wait-age {
+  flex: none; color: var(--faint); font-size: 12px; font-weight: 450;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .to-bottom {
   position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
@@ -872,7 +877,7 @@ body > .connection-status { position: fixed; z-index: 50; top: max(10px, env(saf
 .group-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font: 12px var(--mono); }
 .activity-group.running .group-last { color: var(--muted); }
 @media (prefers-reduced-motion: no-preference) {
-  .activity-group.running .group-text, .reply-wait > span {
+  .activity-group.running .group-text, .reply-wait > .reply-wait-label {
     mask-image: linear-gradient(90deg, #000 44%, rgb(0 0 0 / .5) 50%, #000 56%);
     mask-size: 230% 100%;
     mask-repeat: no-repeat;

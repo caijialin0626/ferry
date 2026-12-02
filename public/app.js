@@ -920,6 +920,8 @@ function loginView(signedOut = false) {
   sessionRequest?.abort();
   clearSessionLoading();
   closeStream();
+  syncReplyWaitTimer(false);
+  lastLiveEventAt = 0;
   connectionProblems.clear();
   drawConnectionStatus();
   document.body.prepend(connectionStatus);
@@ -1446,7 +1448,7 @@ function mergeSession(value, target = machineId) {
   const snapshot = inventories.get(target);
   if (!item?.id || !snapshot) return;
   const known = snapshot.sessions.find(it => it.id === item.id);
-  const fields = ['project', 'agent', 'title', 'state', 'updated', 'activeTurn', 'waiting', 'pinned', 'archived', 'model', 'effort',
+  const fields = ['project', 'agent', 'title', 'state', 'updated', 'activeTurn', 'waiting', 'lastActivityAt', 'pinned', 'archived', 'model', 'effort',
     'canBranch', 'branch_parent', 'branch_kind'];
   const patch = Object.fromEntries(fields.filter(field => field in item).map(field => [field, item[field]]));
   const key = resourceKey(target, item.id);
@@ -2267,11 +2269,46 @@ let turns = [];
 let entries = [];
 const openGroups = new Set();
 const replyWait = el('p', 'reply-wait');
-const replyWaitLabel = el('span');
+const replyWaitLabel = el('span', 'reply-wait-label');
+const replyWaitAge = el('span', 'reply-wait-age');
 replyWait.setAttribute('role', 'status');
 replyWait.hidden = true;
-replyWait.append(replyWaitLabel);
+replyWaitAge.hidden = true;
+replyWait.append(replyWaitLabel, replyWaitAge);
 $('messages').after(replyWait);
+let lastLiveEventAt = 0;
+let replyWaitTimer;
+function formatWaitAge(ms) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 15) return '';
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
+function waitSince() {
+  let at = Math.max(Number(session?.lastActivityAt) || 0, lastLiveEventAt);
+  const latest = turns.at(-1);
+  if (latest) {
+    for (const entry of latest.flow) {
+      at = Math.max(at, Number(entry.updatedAt) || 0, Number(entry.createdAt) || 0);
+    }
+  }
+  if (!at) at = Number(session?.updated) || 0;
+  return at ? Math.min(at, Date.now()) : 0;
+}
+function syncReplyWaitTimer(active) {
+  if (active && !document.hidden) {
+    replyWaitTimer ??= setInterval(() => {
+      if (document.hidden || replyWait.hidden) return syncReplyWaitTimer(false);
+      drawProgress();
+    }, 1000);
+  } else if (replyWaitTimer) {
+    clearInterval(replyWaitTimer);
+    replyWaitTimer = undefined;
+  }
+}
 function drawProgress() {
   const sending = outgoing?.navigation === navigation && !rendered.has(outgoing.messageId);
   const steering = sending && outgoing.steer;
@@ -2289,6 +2326,12 @@ function drawProgress() {
   const replyLabel = inThread ? progress : '';
   replyWait.hidden = !replyLabel;
   if (replyWaitLabel.textContent !== replyLabel) replyWaitLabel.textContent = replyLabel;
+  const showAge = Boolean(replyLabel && (running || session?.state === 'stopping'));
+  const age = showAge ? formatWaitAge(Math.max(0, Date.now() - waitSince())) : '';
+  const ageText = age ? '· ' + age : '';
+  replyWaitAge.hidden = !ageText;
+  if (replyWaitAge.textContent !== ageText) replyWaitAge.textContent = ageText;
+  syncReplyWaitTimer(showAge);
 
   const state = $('turn-state');
   const result = inThread && ({ idle: hasRun(session) ? t('Completed') : '', failed: t('Turn failed'), interrupted: t('Turn interrupted') })[session.state];
@@ -2953,7 +2996,7 @@ function observeResult(item, key) {
   return unreadChanged;
 }
 
-const runtimeFields = ['state', 'updated', 'activeTurn', 'waiting'];
+const runtimeFields = ['state', 'updated', 'activeTurn', 'waiting', 'lastActivityAt'];
 let refreshRequest = 0;
 let refreshing = false;
 async function refresh(detect = false, quiet = false) {
@@ -3492,6 +3535,7 @@ async function openSession(id, { reset = false, keep = false, target = machineId
   const scrollTop = scrollArea.scrollTop;
   if (!isCurrentSession(id, target)) {
     openGroups.clear();
+    lastLiveEventAt = 0;
   }
   machineId = target;
   session = { ...data.session, machine: target };
@@ -3539,8 +3583,11 @@ function watchSession(id, target, revision, cursor) {
     try { event = JSON.parse(encoded); } catch { return; }
     if (event.seq <= cursor) return;
     cursor = event.seq;
-    if (event.type === 'message') addMessage(event.payload);
-    else if (event.type === 'toolDetail') {
+    if (event.type === 'message') {
+      lastLiveEventAt = Date.now();
+      addMessage(event.payload);
+    } else if (event.type === 'toolDetail') {
+      lastLiveEventAt = Date.now();
       const entry = rendered.get(event.payload.id);
       if (entry?.role === 'tool') {
         entry.text = event.payload.text;
@@ -3548,6 +3595,7 @@ function watchSession(id, target, revision, cursor) {
         pending.add(entry.turn);
       }
     } else if (event.type === 'delta') {
+      lastLiveEventAt = Date.now();
       const entry = rendered.get(event.payload.id);
       if (entry?.role === 'agent' && event.payload.text) {
         entry.updatedAt = event.payload.updated_at;
@@ -3555,6 +3603,7 @@ function watchSession(id, target, revision, cursor) {
       } else if (entry) { entry.text += event.payload.text || ''; entry.dirty = true; pending.add(entry.turn); }
     } else if (event.type === 'state') {
       ++stateEvent;
+      lastLiveEventAt = event.payload.state === 'running' ? Date.now() : 0;
       if (isRunning(session) && resultLabel[event.payload.state] && isViewingSession()) {
         const key = resourceKey(target, session.id);
         viewedLiveResults.set(key, storedTime(runningKey + key));
@@ -3562,15 +3611,18 @@ function watchSession(id, target, revision, cursor) {
       session.state = event.payload.state;
       session.activeTurn = event.payload.turn || null;
       session.waiting = '';
-      mergeSession({ id: session.id, state: session.state, activeTurn: session.activeTurn, waiting: session.waiting }, target);
+      session.lastActivityAt = lastLiveEventAt || null;
+      mergeSession({ id: session.id, state: session.state, activeTurn: session.activeTurn, waiting: session.waiting, lastActivityAt: session.lastActivityAt }, target);
       drawState();
       drawNav();
       if (resultLabel[session.state]) void refresh(false, true);
     } else if (event.type === 'waiting') {
       ++stateEvent;
+      lastLiveEventAt = Date.now();
       session.waiting = event.payload.text;
       session.activeTurn = event.payload.turn;
-      mergeSession({ id: session.id, activeTurn: session.activeTurn, waiting: session.waiting }, target);
+      if (event.payload.since) session.lastActivityAt = event.payload.since;
+      mergeSession({ id: session.id, activeTurn: session.activeTurn, waiting: session.waiting, ...(event.payload.since ? { lastActivityAt: event.payload.since } : {}) }, target);
       drawState();
     }
     schedule();
@@ -3949,6 +4001,7 @@ $('composer').onsubmit = async event => {
             delete patch.state;
             delete patch.activeTurn;
             delete patch.waiting;
+            delete patch.lastActivityAt;
           }
           Object.assign(session, patch);
           mergeSession(patch, target);
@@ -4399,8 +4452,9 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('visibilitychange', () => {
   setConnectionProblem('offline', !navigator.onLine);
-  if (document.hidden) setShortcutHint(false);
+  if (document.hidden) { setShortcutHint(false); syncReplyWaitTimer(false); }
   if (document.visibilityState === 'visible' && !$('app').hidden) {
+    drawProgress();
     if (markOpenResultRead()) drawNav();
     if (settingsDialog.open && settingsTab === 'general') drawNotificationSettings();
     void refresh();

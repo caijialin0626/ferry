@@ -86,7 +86,8 @@ function turnStatus(run) {
   const waitingForAnswer = run?.questions && Array.from(run.questions.values()).some(question => question.blocking);
   const waiting = run?.waiting || (waitingForAnswer ? 'Waiting for your answer' : '');
   return { text: waiting || run?.background || (run?.questions?.size ? 'A question is waiting for an answer' : ''),
-    turn: run?.steer && !waiting && !run.controller.signal.aborted ? run.command : null };
+    turn: run?.steer && !waiting && !run.controller.signal.aborted ? run.command : null,
+    since: run?.lastActivityAt ?? null };
 }
 
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -218,11 +219,11 @@ function publicReference(row) {
 
 function publicSession(session, reference = undefined) {
   const run = session.state === 'running' ? running.get(session.id) : undefined;
-  const { text, turn } = turnStatus(run);
+  const { text, turn, since } = turnStatus(run);
   return { ...session, project: session.project === recentProject ? null : session.project,
     canBranch: Boolean(session.native_id && session.branch_kind !== 'side' && adapters.get(session.agent)?.branch),
     ...(reference !== undefined && { reference }),
-    activeTurn: turn, waiting: text };
+    activeTurn: turn, waiting: text, ...(since ? { lastActivityAt: since } : {}) };
 }
 
 function folderError(error) {
@@ -286,6 +287,8 @@ function commandAt(connection, session, command) {
 
 async function execute(session, run, input, cwd, options, images) {
   const { command, controller } = run;
+  run.startedAt ??= Date.now();
+  run.lastActivityAt = Date.now();
   let buffer = '';
   let timer;
   let lastTool = '';
@@ -432,9 +435,11 @@ async function execute(session, run, input, cwd, options, images) {
         if (type === 'waiting' || type === 'background') {
           if ((run[type] || '') === value) return;
           run[type] = value;
+          run.lastActivityAt = Date.now();
           publishTurnStatus();
           return;
         }
+        run.lastActivityAt = Date.now();
         if (type === 'asyncQuestion') {
           flush(true);
           message('async-question-' + randomUUID(), 'question', JSON.stringify(value), outputLength);
