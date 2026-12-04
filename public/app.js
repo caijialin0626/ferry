@@ -757,6 +757,7 @@ const optionCache = new Map();
 let menuFor = '';
 const initialUrl = new URLSearchParams(location.search);
 const sideFrame = initialUrl.get('panel') === 'side' && window.parent !== window;
+document.documentElement.toggleAttribute('data-side-frame', sideFrame);
 document.body.toggleAttribute('data-side-frame', sideFrame);
 // Matches the Web service's optional primary execution machine, which needs no machine query parameter.
 const primaryMachine = 'local';
@@ -1622,10 +1623,12 @@ $('rename-form').onsubmit = async event => {
 };
 
 /* ---------- conversation branches ---------- */
-const overlaySide = matchMedia('(max-width: 1059px)');
+const overlaySide = matchMedia('(max-width: 899px)');
 let branchTarget;
 let sideOrigin;
+let sideEditing = false;
 let branchBusy = false;
+let syncViewport = () => {};
 function syncSideLayout() {
   const overlay = Boolean(sideOrigin && overlaySide.matches);
   $('app').querySelector('.main').inert = $('sidebar').inert = overlay;
@@ -1634,10 +1637,12 @@ overlaySide.addEventListener('change', syncSideLayout);
 function closeSide() {
   if (!sideOrigin) return;
   sideOrigin = undefined;
+  sideEditing = false;
   $('side-panel').hidden = true;
   $('side-frame').removeAttribute('src');
   $('app').classList.remove('side-open');
   syncSideLayout();
+  syncViewport();
 }
 function openSide(item) {
   sideOrigin = resourceKey(item.machine, item.branch_parent);
@@ -4289,7 +4294,7 @@ $('nav').addEventListener('keydown', event => {
   const view = window.visualViewport;
   const root = document.documentElement;
   const portraitQuery = matchMedia('(orientation: portrait)');
-  const isStandalone = Boolean(window.navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+  const isStandalone = !sideFrame && Boolean(window.navigator.standalone || matchMedia('(display-mode: standalone)').matches);
   if (isStandalone) root.classList.add('standalone');
   let pendingFrame = 0;
   let wakeFrame = 0;
@@ -4370,8 +4375,17 @@ $('nav').addEventListener('keydown', event => {
     const innerH = window.innerHeight;
     const viewH = view.height;
     const keyboardGap = Math.max(0, innerH - viewH);
-    const editing = Boolean(document.activeElement?.matches('input, textarea, [contenteditable]'));
-    if (!rotating && editing && keyboardGap >= 140) {
+    let frameEditing = false;
+    if (!sideFrame && sideOrigin) {
+      if (sideEditing) frameEditing = true;
+      else if (document.activeElement === $('side-frame')) {
+        try {
+          frameEditing = Boolean($('side-frame').contentDocument?.activeElement?.matches?.('input, textarea, [contenteditable]'));
+        } catch {}
+      }
+    }
+    const editing = Boolean(document.activeElement?.matches('input, textarea, [contenteditable]')) || frameEditing;
+    if (!sideFrame && !rotating && editing && keyboardGap >= 140) {
       const top = Math.max(0, Math.min(Math.round(view.offsetTop), Math.round(keyboardGap)));
       root.classList.add('kb-open');
       root.style.setProperty('--vvh', Math.round(viewH) + 'px');
@@ -4385,6 +4399,26 @@ $('nav').addEventListener('keydown', event => {
     keepBottom ||= stick && atBottom(); // measured before the shell is resized
     if (!pendingFrame) pendingFrame = requestAnimationFrame(sync);
   };
+  syncViewport = queue;
+  if (sideFrame) {
+    const notifyParentEditing = () => {
+      const active = Boolean(document.activeElement?.matches?.('input, textarea, [contenteditable]'));
+      window.parent.postMessage({ type: 'ferry:side-editing', editing: active }, location.origin);
+    };
+    document.addEventListener('focusin', notifyParentEditing);
+    document.addEventListener('focusout', () => setTimeout(notifyParentEditing, 40));
+  } else {
+    window.addEventListener('message', event => {
+      if (event.origin !== location.origin || event.source !== $('side-frame')?.contentWindow) return;
+      if (event.data?.type === 'ferry:side-editing') {
+        sideEditing = Boolean(event.data.editing);
+        queue();
+        settleTimers.push(setTimeout(queue, 120));
+      } else if (event.data?.type === 'ferry:side-close') {
+        closeSide();
+      }
+    });
+  }
   const onOrientation = () => {
     clearSettle();
     clearStuckInteractions(false);
@@ -4449,6 +4483,7 @@ document.addEventListener('keydown', event => {
     [...$('nav').querySelectorAll('[data-key]')].find(node => node.dataset.key === 'm:' + key)?.focus();
   } else if ($('app').classList.contains('nav-open')) drawer(false);
   else if (sideOrigin && !$('branches-dialog').open) closeSide();
+  else if (sideFrame) window.parent.postMessage({ type: 'ferry:side-close' }, location.origin);
 });
 document.addEventListener('visibilitychange', () => {
   setConnectionProblem('offline', !navigator.onLine);

@@ -303,16 +303,16 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 html.kb-open .shell {
   top: var(--vvt, 0px); bottom: auto; height: var(--vvh, 100%);
 }
-html.standalone, html.standalone body {
+html.standalone:not([data-side-frame]), html.standalone:not([data-side-frame]) body {
   height: var(--standalone-h, 100vh);
 }
-html.standalone:not(.kb-open) .shell {
+html.standalone:not([data-side-frame]):not(.kb-open) .shell {
   top: 0; left: 0; right: 0; bottom: auto;
   height: var(--standalone-h, 100vh);
 }
 @media (display-mode: standalone) {
-  html, body { height: var(--standalone-h, 100vh); }
-  html:not(.kb-open) .shell {
+  html:not([data-side-frame]), html:not([data-side-frame]) body { height: var(--standalone-h, 100vh); }
+  html:not([data-side-frame]):not(.kb-open) .shell {
     top: 0; left: 0; right: 0; bottom: auto;
     height: var(--standalone-h, 100vh);
   }
@@ -639,22 +639,47 @@ html.standalone:not(.kb-open) .shell {
 }
 .side-panel > header strong { min-width: 0; font-size: 13px; font-weight: 620; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-panel iframe { width: 100%; height: 100%; min-width: 0; border: 0; background: var(--page); }
-@media (min-width: 1060px) {
-  .shell.side-open { grid-template-columns: var(--side-width) minmax(0, 1fr) clamp(340px, 38vw, 580px); }
-  .shell.side-open.nav-collapsed { grid-template-columns: var(--rail) minmax(0, 1fr) clamp(340px, 38vw, 580px); }
+@media (min-width: 900px) {
   .side-panel {
     margin: var(--frame-gap) var(--frame-gap) var(--frame-gap) 0; border-radius: var(--r-lg);
     box-shadow: 0 0 0 1px rgb(16 28 22 / .06), 0 1px 3px rgb(16 28 22 / .05);
   }
 }
-@media (max-width: 1059px) {
+@media (min-width: 900px) and (max-width: 1059px) {
+  .shell.side-open { grid-template-columns: var(--rail) minmax(0, 1fr) clamp(320px, 42vw, 460px); }
+  .shell.side-open .sidebar { align-items: center; padding: 10px 8px 0; }
+  .shell.side-open .brand, .shell.side-open .nav, .shell.side-open .machine-text,
+  .shell.side-open #logout, .shell.side-open .resizer, .shell.side-open .side-kbd { display: none; }
+  .shell.side-open .side-head { padding: 0; justify-content: center; }
+  .shell.side-open .side-actions { justify-items: center; width: 100%; gap: 6px; }
+  .shell.side-open .side-action-row { display: contents; }
+  .shell.side-open .side-action, .shell.side-open .side-action-row .side-action {
+    width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 12px; justify-content: center;
+  }
+  .shell.side-open .side-action > span { display: none; }
+  .shell.side-open .machine {
+    flex-direction: column; margin: auto 0 max(12px, env(safe-area-inset-bottom)); padding: 4px;
+    border: 0; background: transparent; box-shadow: none; align-self: center;
+  }
+  .shell.side-open .machine-status-button, .shell.side-open .quota-shortcut {
+    flex: none; width: 40px; height: 40px; min-height: 40px; justify-content: center; padding: 4px; border-radius: 12px; background: transparent;
+  }
+  .shell.side-open .settings-footer-icon { width: 24px; height: 24px; background: transparent; }
+  .shell.side-open .settings-footer-icon .icon { width: 18px; height: 18px; }
+  .shell.side-open .quota-shortcut > span { display: none; }
+}
+@media (min-width: 1060px) {
+  .shell.side-open { grid-template-columns: var(--side-width) minmax(0, 1fr) clamp(340px, 38vw, 580px); }
+  .shell.side-open.nav-collapsed { grid-template-columns: var(--rail) minmax(0, 1fr) clamp(340px, 38vw, 580px); }
+}
+@media (max-width: 899px) {
   .side-panel { position: absolute; inset: 0; z-index: 50; border: 0; }
   .side-panel > header { padding-top: max(6px, env(safe-area-inset-top)); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
 }
-body[data-side-frame] { background: var(--page); }
-body[data-side-frame] .shell { grid-template-columns: minmax(0, 1fr); background: var(--page); padding: 0; }
+html[data-side-frame], html[data-side-frame] body { height: 100%; background: var(--page); }
+body[data-side-frame] .shell { position: fixed; inset: 0; height: auto; grid-template-columns: minmax(0, 1fr); background: var(--page); padding: 0; }
 body[data-side-frame] .main { margin: 0; border-radius: 0; box-shadow: none; }
-body[data-side-frame] :is(.sidebar, .menu-btn, #machines-top, #pin-session, #archive-session, #schedule-open) { display: none; }
+body[data-side-frame] :is(.sidebar, .menu-btn, #machines-top, #origin-session, #pin-session, #archive-session, #schedule-open) { display: none; }
 
 /* ---------- floating glass toolbar ---------- */
 .topbar {
@@ -1501,7 +1526,7 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
    ========================================================================== */
 @media (max-width: 1100px) {
   :root { --side-width: 252px; }
-  .thread { padding: 16px 24px 34px; }
+  .thread { padding: 72px 24px 34px; }
   .composer { padding: 0 20px max(14px, calc(env(safe-area-inset-bottom) - var(--frame-gap))); }
   .starts { padding-left: 20px; padding-right: 20px; }
   .view-empty .empty { padding-left: 20px; padding-right: 20px; }
@@ -1652,7 +1677,7 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
 @media (any-pointer: coarse) {
   :root { --row-h: 44px; }
   button, a, input, select, textarea, summary, [role="button"], [role="tab"], [role="radio"] { touch-action: manipulation; }
-  .topbar .icon-btn, .side-head .icon-btn, .dialog-title .icon-btn, .attach-btn, .send-btn { width: 40px; height: 40px; }
+  .topbar .icon-btn, .side-head .icon-btn, .side-panel > header .icon-btn, .dialog-title .icon-btn, .attach-btn, .send-btn { width: 40px; height: 40px; }
   .top-actions .icon-btn { width: 36px; height: 36px; }
   .top-actions { gap: 1px; }
   .stop-btn, .row-main, .side-action { min-height: 44px; }
@@ -1778,9 +1803,13 @@ dialog::backdrop { background: rgb(10 16 13 / .34); backdrop-filter: blur(8px); 
     padding: 16px max(14px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   }
 }
-@container main (max-width: 500px) {
+@container main (max-width: 540px) {
   body:not([data-side-frame]) .top-actions :is(#origin-session, #copy-session-id, #rename-open, #pin-session, #archive-session, #schedule-open) {
     display: none;
   }
   body:not([data-side-frame]) .top-actions #session-more { display: inline-grid; }
 }
+/* Inside the side-chat iframe, the outer panel header already handles top safe-area inset. */
+body[data-side-frame] .topbar { min-height: 46px; padding: 6px 10px 6px 14px; gap: 8px; }
+body[data-side-frame] .thread { padding: 62px 16px 24px; }
+body[data-side-frame] .composer { padding: 4px 10px max(10px, env(safe-area-inset-bottom)); }
